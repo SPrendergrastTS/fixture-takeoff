@@ -1,0 +1,193 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+/// Mirror of a Clerk user, populated lazily on first sign-in (via webhook or first action).
+model User {
+  id        String   @id @default(cuid())
+  clerkId   String   @unique
+  email     String?
+  firstName String?
+  lastName  String?
+  imageUrl  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships OrganizationMembership[]
+}
+
+/// Mirror of a Clerk organization for row-level scoping.
+model Organization {
+  id        String   @id @default(cuid())
+  clerkId   String   @unique
+  name      String
+  slug      String?  @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships      OrganizationMembership[]
+  storedFiles      StoredFile[]
+  drawingUploads   DrawingUpload[]
+  fixtureSchedules FixtureSchedule[]
+}
+
+model OrganizationMembership {
+  id             String       @id @default(cuid())
+  userId         String
+  organizationId String
+  /// owner | admin | member — mirrors Clerk's role string.
+  role           String       @default("member")
+  createdAt      DateTime     @default(now())
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+}
+
+/// Singleton row (`id` = `global`) storing promoted fixture-schedule takeoff rules from user commits.
+model FixtureAgentMemory {
+  id          String   @id
+  payloadJson String
+  updatedAt   DateTime @updatedAt
+}
+
+model StoredFile {
+  id           String   @id @default(cuid())
+  originalName String
+  /// Single path segment: disk filename only (e.g. uuid + extension)
+  storedPath   String
+  mimeType     String
+  sizeBytes    Int
+  createdAt    DateTime @default(now())
+
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  uploadedById   String?
+
+  drawingUploads DrawingUpload[]
+
+  @@index([organizationId])
+}
+
+/// User upload of an architectural drawing PDF.
+model DrawingUpload {
+  id               String   @id @default(cuid())
+  storedFileId     String
+  storedFile       StoredFile @relation(fields: [storedFileId], references: [id], onDelete: Restrict)
+  originalFileName String
+  pageCount        Int?
+  label            String?
+
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdById    String?
+  updatedById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  extractionRuns  FixtureScheduleExtractionRun[]
+  fixtureSchedule FixtureSchedule?
+
+  @@index([organizationId])
+  @@index([createdById, createdAt])
+}
+
+/// Async extraction of lighting fixture schedule rows from a drawing upload.
+model FixtureScheduleExtractionRun {
+  id              String        @id @default(cuid())
+  drawingUploadId String
+  drawingUpload   DrawingUpload @relation(fields: [drawingUploadId], references: [id], onDelete: Cascade)
+
+  /// queued | running | succeeded | failed | cancelled
+  status String @default("queued")
+  /// inventory_pages | detect_schedule_pages | extract_lines | normalize_preview | ready_for_review
+  step   String?
+
+  attempt    Int       @default(0)
+  lockedAt   DateTime?
+  startedAt  DateTime?
+  finishedAt DateTime?
+
+  traceJson   String?
+  previewJson String?
+
+  errorCode    String?
+  errorMessage String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([drawingUploadId, createdAt])
+}
+
+/// Committed fixture schedule after user review.
+model FixtureSchedule {
+  id              String        @id @default(cuid())
+  drawingUploadId String        @unique
+  drawingUpload   DrawingUpload @relation(fields: [drawingUploadId], references: [id], onDelete: Cascade)
+  extractionRunId String?
+
+  committedAt DateTime @default(now())
+
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdById    String?
+  updatedById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  lines FixtureScheduleLine[]
+
+  @@index([organizationId])
+}
+
+/// One row per fixture tag in a committed schedule.
+model FixtureScheduleLine {
+  id                String          @id @default(cuid())
+  fixtureScheduleId String
+  fixtureSchedule   FixtureSchedule @relation(fields: [fixtureScheduleId], references: [id], onDelete: Cascade)
+
+  tag           String
+  /// Row order as on the drawing schedule (0-based).
+  sortIndex     Int     @default(0)
+  quantity      Int     @default(1)
+  description   String?
+  manufacturer  String?
+  catalogNumber String?
+  model         String?
+  lampType      String?
+  wattage       String?
+  load          String?
+  wattsPerFoot  String?
+  driver        String?
+  voltage       String?
+  mounting      String?
+  dimming       String?
+  colorTemp     String?
+  lumens        String?
+  roomOrArea    String?
+  sheetReference String?
+  remarks       String?
+
+  /// Unmapped schedule columns as JSON object (header → value).
+  extraFieldsJson String?
+
+  /// JSON array of 1-based PDF page numbers where this tag appeared.
+  sourcePageNumbersJson String?
+  confidence            Float?
+
+  /// Manufacturer web enrichment (official site URLs, proof files, filled fields).
+  manufacturerEnrichmentJson String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([fixtureScheduleId, tag])
+  @@index([fixtureScheduleId])
+}

@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+
+import { lineEligibleForManufacturerEnrich } from "@/lib/services/fixtureScheduleManufacturerEnrich.service";
+import {
+  computeOemFieldProvenance,
+  enrichmentWithOemFieldProvenance,
+  fixtureDialogDataEntries,
+  isOemFilledField,
+  scheduleFieldDisplay,
+} from "@/lib/services/fixtureScheduleFieldProvenance.service";
+import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
+
+describe("lineEligibleForManufacturerEnrich", () => {
+  it("allows manufacturer + schedule description when model is missing", () => {
+    const line = {
+      tag: "L1",
+      manufacturer: "WE-EF",
+      scheduleDescription: "Recessed downlight 4 inch aperture 3000K",
+    } as FixtureScheduleLineDraft;
+
+    expect(lineEligibleForManufacturerEnrich(line)).toBe(true);
+  });
+
+  it("skips rows without manufacturer", () => {
+    const line = {
+      tag: "L1",
+      model: "ABC-1",
+    } as FixtureScheduleLineDraft;
+
+    expect(lineEligibleForManufacturerEnrich(line)).toBe(false);
+  });
+});
+
+describe("fixtureScheduleFieldProvenance", () => {
+  it("marks OEM-filled spec fields and infers for legacy enrichment payloads", () => {
+    const line = {
+      tag: "L4A",
+      manufacturer: "PRUDENTIAL",
+      productName: "P43",
+      voltage: "UNV (120-277V)",
+      manufacturerEnrichment: {
+        status: "verified",
+        confidence: 1,
+        scheduleModel: "P43-PSTD",
+        filledFields: {
+          productName: "P43",
+          voltage: "UNV (120-277V)",
+        },
+      },
+    } as FixtureScheduleLineDraft;
+
+    const enriched = enrichmentWithOemFieldProvenance(line, line.manufacturerEnrichment!);
+    expect(enriched.oemFilledFieldKeys).toContain("voltage");
+    expect(isOemFilledField({ ...line, manufacturerEnrichment: enriched }, "voltage")).toBe(true);
+    expect(scheduleFieldDisplay({ ...line, manufacturerEnrichment: enriched }, "voltage")).toEqual({
+      value: "UNV (120-277V)",
+      fromOem: true,
+    });
+  });
+
+  it("keeps schedule PDF description unstyled", () => {
+    const line = {
+      tag: "L1",
+      scheduleDescription: "LED downlight 4 inch",
+    } as FixtureScheduleLineDraft;
+
+    expect(scheduleFieldDisplay(line, "scheduleDescription")).toEqual({
+      value: "LED downlight 4 inch",
+      fromOem: false,
+    });
+  });
+
+  it("marks corrected model numbers from resolvedModel", () => {
+    const line = {
+      tag: "L14A",
+      model: "RGBW-1-24V",
+      manufacturerEnrichment: {
+        status: "verified",
+        confidence: 1,
+        scheduleModel: "RGBW 1 24V / CH-502-A 2 CL CP EC",
+        resolvedModel: "RGBW-1-24V",
+      },
+    } as FixtureScheduleLineDraft;
+
+    const keys = computeOemFieldProvenance(line, line.manufacturerEnrichment!);
+    expect(keys.oemFilledFieldKeys).toContain("model");
+  });
+
+  it("lists schedule and OEM fields for the manufacturer dialog", () => {
+    const line = {
+      tag: "L4A",
+      quantity: 2,
+      manufacturer: "PEERLESS",
+      model: "OPM4",
+      scheduleDescription: "Open LED Suspended",
+      manufacturerEnrichment: {
+        status: "verified",
+        confidence: 1,
+        scheduleModel: "OPM4",
+        filledFields: {
+          productName: "Open LED Suspended - OPM4",
+          voltage: "120-277V",
+        },
+      },
+    } as FixtureScheduleLineDraft;
+
+    const entries = fixtureDialogDataEntries(line, line.manufacturerEnrichment);
+    expect(entries.map((e) => e.key)).toEqual([
+      "tag",
+      "quantity",
+      "manufacturer",
+      "productName",
+      "model",
+      "scheduleDescription",
+      "voltage",
+    ]);
+    expect(entries.find((e) => e.key === "productName")).toMatchObject({
+      value: "Open LED Suspended - OPM4",
+      fromOem: true,
+    });
+    expect(entries.find((e) => e.key === "scheduleDescription")).toMatchObject({
+      value: "Open LED Suspended",
+      fromOem: false,
+    });
+  });
+
+  it("parses Acuity catalog card segments into fixture data rows", () => {
+    const notes =
+      'Discovered via headless OEM site navigation. Acuity search "OPM4" → Compare Quick View Open LED Suspended OPM4 , LED , Indirect & Direct , Suspended — Agent could not verify OEM URL(s).';
+    const line = {
+      tag: "L4A",
+      manufacturer: "PEERLESS",
+      model: "OPM4",
+      manufacturerEnrichment: {
+        status: "low_confidence",
+        confidence: 0.9,
+        notes,
+        filledFields: {
+          productName: "Open LED Suspended - OPM4",
+        },
+      },
+    } as FixtureScheduleLineDraft;
+
+    const entries = fixtureDialogDataEntries(line, line.manufacturerEnrichment);
+    expect(entries.find((e) => e.key === "lampType")).toMatchObject({
+      value: "LED",
+      fromOem: true,
+    });
+    expect(entries.find((e) => e.key === "distribution")).toMatchObject({
+      value: "Indirect & Direct",
+      fromOem: true,
+    });
+    expect(entries.find((e) => e.key === "mounting")).toMatchObject({
+      value: "Suspended",
+      fromOem: true,
+    });
+  });
+});

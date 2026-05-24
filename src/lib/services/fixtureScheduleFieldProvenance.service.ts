@@ -1,0 +1,301 @@
+import { acuityCatalogFieldHints } from "@/lib/services/fixtureManufacturerCompletion.service";
+import {
+  SCHEDULE_GAP_FIELD_KEYS,
+  type ScheduleGapFieldKey,
+} from "@/lib/services/fixtureScheduleManufacturerGaps";
+import type { FixtureManufacturerEnrichment } from "@/schemas/fixtureManufacturerEnrichment";
+import {
+  extraFieldColumnDisplayLabel,
+  FIXTURE_SCHEDULE_FIELD_LABELS,
+} from "@/schemas/fixtureScheduleColumns";
+import {
+  scheduleModelNumber,
+  scheduleProductName,
+  type FixtureScheduleLineDraft,
+} from "@/schemas/fixtureSchedule";
+
+const OEM_CANONICAL_FIELD_KEYS = [
+  "productName",
+  "description",
+  "model",
+  ...SCHEDULE_GAP_FIELD_KEYS,
+] as const;
+
+export type OemFieldProvenance = {
+  oemFilledFieldKeys: string[];
+  oemFilledExtraFieldKeys: string[];
+};
+
+export function computeOemFieldProvenance(
+  line: FixtureScheduleLineDraft,
+  enrichment: FixtureManufacturerEnrichment
+): OemFieldProvenance {
+  const filled = enrichment.filledFields ?? {};
+  const canonical = new Set<string>();
+
+  for (const key of OEM_CANONICAL_FIELD_KEYS) {
+    const oemVal =
+      key === "model"
+        ? enrichment.resolvedModel?.trim() || filled.model?.trim()
+        : filled[key as ScheduleGapFieldKey | "productName" | "description"]?.trim();
+    if (!oemVal) continue;
+
+    if (key === "model") {
+      const scheduleModel = enrichment.scheduleModel?.trim() || scheduleModelNumber(line);
+      const rowModel = scheduleModelNumber(line);
+      if (rowModel && oemVal.toUpperCase() === rowModel.toUpperCase() && scheduleModel && scheduleModel !== rowModel) {
+        canonical.add("model");
+      } else if (rowModel && oemVal.toUpperCase() === rowModel.toUpperCase() && !scheduleModel) {
+        canonical.add("model");
+      } else if (!rowModel && oemVal) {
+        canonical.add("model");
+      }
+      continue;
+    }
+
+    const scheduleVal = (line[key as keyof FixtureScheduleLineDraft] as string | undefined)?.trim();
+    if (!scheduleVal || scheduleVal === oemVal) {
+      canonical.add(key);
+    } else if (enrichment.modelMatchOnPage && enrichment.status !== "not_found") {
+      canonical.add(key);
+    }
+  }
+
+  if (
+    !line.productName?.trim() &&
+    filled.productName?.trim() &&
+    !canonical.has("productName")
+  ) {
+    canonical.add("productName");
+  }
+
+  const extra = new Set<string>();
+  const filledExtra = enrichment.filledExtraFields ?? {};
+  for (const [key, value] of Object.entries(filledExtra)) {
+    const k = key.trim();
+    const v = value?.trim();
+    if (!k || !v) continue;
+    const scheduleVal = line.extraFields?.[k]?.trim();
+    if (!scheduleVal || scheduleVal === v) extra.add(k);
+    else if (enrichment.modelMatchOnPage && enrichment.status !== "not_found") extra.add(k);
+  }
+
+  return {
+    oemFilledFieldKeys: [...canonical],
+    oemFilledExtraFieldKeys: [...extra],
+  };
+}
+
+export function enrichmentWithOemFieldProvenance(
+  line: FixtureScheduleLineDraft,
+  enrichment: FixtureManufacturerEnrichment
+): FixtureManufacturerEnrichment {
+  const provenance = computeOemFieldProvenance(line, enrichment);
+  return {
+    ...enrichment,
+    oemFilledFieldKeys: provenance.oemFilledFieldKeys,
+    oemFilledExtraFieldKeys: provenance.oemFilledExtraFieldKeys,
+  };
+}
+
+export function isOemFilledField(
+  row: FixtureScheduleLineDraft,
+  fieldKey: string
+): boolean {
+  const enrichment = row.manufacturerEnrichment;
+  if (!enrichment) return false;
+
+  if (enrichment.oemFilledFieldKeys?.includes(fieldKey)) return true;
+  if (enrichment.oemFilledExtraFieldKeys?.includes(fieldKey)) return true;
+
+  const inferred = computeOemFieldProvenance(row, enrichment);
+  return (
+    inferred.oemFilledFieldKeys.includes(fieldKey) ||
+    inferred.oemFilledExtraFieldKeys.includes(fieldKey)
+  );
+}
+
+export function scheduleFieldDisplay(
+  row: FixtureScheduleLineDraft,
+  key: (typeof OEM_CANONICAL_FIELD_KEYS)[number] | "scheduleDescription"
+): { value: string; fromOem: boolean } {
+  if (key === "scheduleDescription") {
+    return { value: row.scheduleDescription?.trim() ?? "", fromOem: false };
+  }
+
+  if (key === "productName") {
+    const schedule = scheduleProductName(row);
+    if (schedule) {
+      return { value: schedule, fromOem: isOemFilledField(row, "productName") };
+    }
+    const oem = row.manufacturerEnrichment?.filledFields?.productName?.trim() ?? "";
+    return { value: oem, fromOem: Boolean(oem) };
+  }
+
+  if (key === "model") {
+    const value = scheduleModelNumber(row) ?? "";
+    return { value, fromOem: isOemFilledField(row, "model") };
+  }
+
+  const value = (row[key] as string | null | undefined)?.trim() ?? "";
+  if (value) {
+    return { value, fromOem: isOemFilledField(row, key) };
+  }
+
+  const oem =
+    row.manufacturerEnrichment?.filledFields?.[
+      key as ScheduleGapFieldKey | "description"
+    ]?.trim() ?? "";
+  return {
+    value: oem,
+    fromOem: Boolean(oem) && isOemFilledField(row, key),
+  };
+}
+
+export function extraFieldDisplay(
+  row: FixtureScheduleLineDraft,
+  key: string
+): { value: string; fromOem: boolean } {
+  const value = row.extraFields?.[key]?.trim() ?? "";
+  if (value) {
+    return { value, fromOem: isOemFilledField(row, key) };
+  }
+  const oem = row.manufacturerEnrichment?.filledExtraFields?.[key]?.trim() ?? "";
+  return { value: oem, fromOem: Boolean(oem) };
+}
+
+export const OEM_REVIEW_FIELD_CLASS = "italic text-sky-700 dark:text-sky-300";
+
+export const OEM_REVIEW_FIELD_TITLE =
+  "Filled from manufacturer website — not from the schedule PDF";
+
+export type FixtureDialogDataEntry = {
+  key: string;
+  label: string;
+  value: string;
+  fromOem: boolean;
+};
+
+const FIXTURE_DIALOG_FIELD_KEYS = [
+  "tag",
+  "quantity",
+  "manufacturer",
+  "productName",
+  "model",
+  "catalogNumber",
+  "scheduleDescription",
+  "description",
+  "roomOrArea",
+  ...SCHEDULE_GAP_FIELD_KEYS.filter((key) => key !== "description"),
+  "distribution",
+] as const;
+
+function catalogNumberDisplay(
+  row: FixtureScheduleLineDraft,
+  enrichment: FixtureManufacturerEnrichment | null | undefined
+): { value: string; fromOem: boolean } {
+  const schedule = row.catalogNumber?.trim() ?? "";
+  if (schedule) {
+    return { value: schedule, fromOem: isOemFilledField(row, "catalogNumber") };
+  }
+  const oem = enrichment?.filledFields?.catalogNumber?.trim() ?? "";
+  return { value: oem, fromOem: Boolean(oem) };
+}
+
+function descriptionDisplay(
+  row: FixtureScheduleLineDraft,
+  enrichment: FixtureManufacturerEnrichment | null | undefined
+): { value: string; fromOem: boolean } {
+  const schedule = row.description?.trim() ?? "";
+  if (schedule) {
+    return { value: schedule, fromOem: isOemFilledField(row, "description") };
+  }
+  const oem = enrichment?.filledFields?.description?.trim() ?? "";
+  return { value: oem, fromOem: Boolean(oem) };
+}
+
+/** All non-empty schedule + OEM fields for the manufacturer enrichment dialog. */
+export function fixtureDialogDataEntries(
+  line: FixtureScheduleLineDraft,
+  enrichment?: FixtureManufacturerEnrichment | null
+): FixtureDialogDataEntry[] {
+  const row: FixtureScheduleLineDraft = enrichment
+    ? { ...line, manufacturerEnrichment: enrichmentWithOemFieldProvenance(line, enrichment) }
+    : line;
+
+  const entries: FixtureDialogDataEntry[] = [];
+  const acuityHints = new Map(
+    acuityCatalogFieldHints(enrichment).map((hint) => [hint.key, hint] as const)
+  );
+
+  for (const key of FIXTURE_DIALOG_FIELD_KEYS) {
+    let display: { value: string; fromOem: boolean };
+    if (key === "tag") {
+      display = { value: row.tag?.trim() ?? "", fromOem: false };
+    } else if (key === "quantity") {
+      display =
+        row.quantity != null
+          ? { value: String(row.quantity), fromOem: false }
+          : { value: "", fromOem: false };
+    } else if (key === "manufacturer") {
+      display = { value: row.manufacturer?.trim() ?? "", fromOem: false };
+    } else if (key === "catalogNumber") {
+      display = catalogNumberDisplay(row, enrichment);
+    } else if (key === "description") {
+      display = descriptionDisplay(row, enrichment);
+    } else if (key === "distribution") {
+      const hint = acuityHints.get("distribution");
+      display = hint
+        ? { value: hint.value, fromOem: true }
+        : { value: "", fromOem: false };
+      if (hint) acuityHints.delete("distribution");
+    } else {
+      display = scheduleFieldDisplay(
+        row,
+        key as Parameters<typeof scheduleFieldDisplay>[1]
+      );
+    }
+
+    let fieldLabel: string | undefined;
+    if (!display.value) {
+      const hint = acuityHints.get(key);
+      if (hint) {
+        display = { value: hint.value, fromOem: true };
+        fieldLabel = hint.label;
+        acuityHints.delete(key);
+      }
+    }
+
+    if (!display.value) continue;
+
+    const label =
+      fieldLabel ??
+      FIXTURE_SCHEDULE_FIELD_LABELS[key] ??
+      (key === "catalogNumber" ? "Catalog #" : key === "distribution" ? "Distribution" : key);
+
+    entries.push({
+      key,
+      label,
+      value: display.value,
+      fromOem: display.fromOem,
+    });
+  }
+
+  const extraKeys = new Set<string>([
+    ...Object.keys(row.extraFields ?? {}),
+    ...Object.keys(enrichment?.filledExtraFields ?? {}),
+  ]);
+
+  for (const key of [...extraKeys].sort((a, b) => a.localeCompare(b))) {
+    const display = extraFieldDisplay(row, key);
+    if (!display.value) continue;
+    entries.push({
+      key: `extra:${key}`,
+      label: extraFieldColumnDisplayLabel(key),
+      value: display.value,
+      fromOem: display.fromOem,
+    });
+  }
+
+  return entries;
+}
