@@ -23,6 +23,7 @@ export type EnrichPhaseInput = {
   shouldAbort?: () => boolean | Promise<boolean>;
   onProgress?: MfrEnrichProgressCallback;
   onRowCheckpoint?: (tag: string) => Promise<void>;
+  onPreviewLines?: (lines: FixtureScheduleLineDraft[]) => Promise<void>;
 };
 
 export type EnrichPhaseOutput = {
@@ -41,6 +42,7 @@ export async function runEnrichPhase(
     onProgress: input.onProgress,
     shouldAbort: input.shouldAbort,
     onRowCheckpoint: input.onRowCheckpoint,
+    onPreviewLines: input.onPreviewLines,
   });
 
   return { lines: result.lines, warnings: result.warnings };
@@ -54,6 +56,7 @@ export async function runTargetedOemReEnrichPhase(
     onProgress: input.onProgress,
     shouldAbort: input.shouldAbort,
     onRowCheckpoint: input.onRowCheckpoint,
+    onPreviewLines: input.onPreviewLines,
   });
   return { lines: result.lines, warnings: result.warnings };
 }

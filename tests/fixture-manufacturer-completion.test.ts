@@ -3,16 +3,19 @@ import { describe, expect, it } from "vitest";
 import {
   acuityCatalogFieldHints,
   deriveProductPageHintFromSpecUrl,
+  enrichmentHasSpecSheetProof,
   manufacturerOutboundLinksVisible,
   mergePriorManufacturerEnrichment,
   needsManufacturerDocumentCompletion,
   reconcileManufacturerEnrichmentStatus,
+  resolvedSpecSheetUrl,
   resolveManufacturerVerificationStatus,
   stripUnverifiedOemUrls,
   hitlManufacturerUrlHints,
   manufacturerEnrichmentNotesForDisplay,
   urlsFailedVerification,
 } from "@/lib/services/fixtureManufacturerCompletion.service";
+import { buildManufacturerVerificationGapSummary } from "@/lib/services/fixtureManufacturerVerificationIssues";
 import type { FixtureManufacturerEnrichment } from "@/schemas/fixtureManufacturerEnrichment";
 import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
 
@@ -263,5 +266,72 @@ describe("fixtureManufacturerCompletion", () => {
           "Discovered via headless OEM site navigation (Cloudflare blocks server fetch). Acuity search opm4.",
       } as FixtureManufacturerEnrichment)
     ).toBe(true);
+  });
+
+  it("resolves spec sheet URL from proofPageUrl when specSheetUrl was stripped", () => {
+    const enrichment = {
+      status: "not_found",
+      confidence: 0.6,
+      specSheetUrl: null,
+      proofPageUrl: "https://www.prulite.com/downloads/bpro5-spec.pdf",
+      modelConfigurationCompleteness: 0.35,
+      unknownConfigurationItems: ["Model 'BPRO5' wasn't found on the spec sheet"],
+    } as FixtureManufacturerEnrichment;
+
+    expect(resolvedSpecSheetUrl(enrichment)).toContain("bpro5-spec.pdf");
+    expect(enrichmentHasSpecSheetProof(enrichment)).toBe(true);
+    expect(hitlManufacturerUrlHints(enrichment).specSheetUrl).toContain("bpro5-spec.pdf");
+    expect(manufacturerOutboundLinksVisible(enrichment)).toBe(true);
+  });
+
+  it("does not strip OEM URLs when spec ordering guide was captured", () => {
+    const enrichment = {
+      status: "low_confidence",
+      confidence: 0.7,
+      productPageUrl: "https://www.prulite.com/products/bpro5",
+      specSheetUrl: "https://www.prulite.com/downloads/bpro5-spec.pdf",
+      proofPageUrl: "https://www.prulite.com/downloads/bpro5-spec.pdf",
+      proofGuideImageStoredFileIds: ["guide-1"],
+      modelConfigurationCompleteness: 0.4,
+      modelMatchOnPage: false,
+      notes: "web_search result",
+    } as FixtureManufacturerEnrichment;
+
+    expect(stripUnverifiedOemUrls(enrichment, { proofCaptureOutcome: "failed" })).toBe(false);
+    expect(enrichment.specSheetUrl).toContain("bpro5-spec.pdf");
+  });
+
+  it("promotes not_found rows with spec proof to incomplete status", () => {
+    const status = resolveManufacturerVerificationStatus({
+      scheduleModel: "BPRO5-LIN FLSH LED4",
+      enrichment: {
+        status: "not_found",
+        confidence: 0.55,
+        specSheetUrl: null,
+        proofPageUrl: "https://www.prulite.com/downloads/bpro5-spec.pdf",
+        proofGuideImageStoredFileIds: ["guide-1"],
+        modelConfigurationCompleteness: 0.4,
+        modelMatchOnPage: false,
+        unknownConfigurationItems: ["Model 'BPRO5' wasn't found on the spec sheet"],
+      } as FixtureManufacturerEnrichment,
+    });
+    expect(status).toBe("incomplete");
+  });
+
+  it("uses confirm-order-code title when spec was read but model unconfirmed", () => {
+    const summary = buildManufacturerVerificationGapSummary(
+      {
+        status: "not_found",
+        confidence: 0.55,
+        specSheetUrl: null,
+        proofPageUrl: "https://www.prulite.com/downloads/bpro5-spec.pdf",
+        proofGuideImageStoredFileIds: ["guide-1"],
+        modelConfigurationCompleteness: 0.4,
+        unknownConfigurationItems: ["Model 'BPRO5' wasn't found on the spec sheet"],
+      } as FixtureManufacturerEnrichment,
+      "BPRO5-LIN FLSH LED4"
+    );
+    expect(summary.title).toMatch(/Almost done|Confirm order code/);
+    expect(summary.gaps.some((g) => /Missing spec sheet PDF URL/i.test(g))).toBe(false);
   });
 });

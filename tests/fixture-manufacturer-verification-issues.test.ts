@@ -74,4 +74,26 @@ describe("manufacturer verification issues", () => {
     );
     expect(summary.actions.some((a) => a.includes("Retry lookup"))).toBe(true);
   });
+
+  it("does not require product page URL in gap summary — spec sheet is primary", () => {
+    const enrichment: FixtureManufacturerEnrichment = {
+      status: "low_confidence",
+      confidence: 0.9,
+      officialManufacturerDomain: "acuitybrands.com",
+      filledFields: { productName: "Open LED", mounting: "Pendant mount at 10'-0\" AFF" },
+      modelMatchOnPage: true,
+      modelConfigurationCompleteness: 0.72,
+      unknownConfigurationItems: ["Mounting code MSL8 not confirmed"],
+    };
+
+    const summary = buildManufacturerVerificationGapSummary(
+      enrichment,
+      "OPM4 LLP 22FT MSL8 80CRI 40K",
+      {}
+    );
+
+    expect(summary.gaps.some((g) => /Missing product page/i.test(g))).toBe(false);
+    expect(summary.gaps.some((g) => /spec sheet PDF/i.test(g))).toBe(true);
+    expect(summary.title).toBe("Need spec sheet PDF");
+  });
 });

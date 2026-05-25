@@ -12,6 +12,7 @@ import {
   isAllowedManufacturerHost,
   modelSearchTokens,
   oemSiteSearchQueries,
+  peerlessScheduleFamilyTokens,
   normalizeManufacturerCatalogUrl,
   normalizeManufacturerKey,
   oemProductUrlPlausible,
@@ -30,6 +31,7 @@ import {
 } from "@/schemas/fixtureSchedule";
 
 const MAX_FETCH_ATTEMPTS = 14;
+const MAX_PRODUCT_PAGE_CANDIDATES = 5;
 const MAX_SITEMAP_URLS = 400;
 
 function emptyFilledFields(): OpenAiFixtureManufacturerSearch["filledFields"] {
@@ -91,6 +93,8 @@ export function scoreProductUrlForTokens(
     const slug = t.toLowerCase().replace(/[^a-z0-9]+/g, "-");
     if (slug.length >= 3 && lower.includes(slug)) score += 3;
     else if (lower.includes(t.toLowerCase())) score += 2;
+    const compact = t.replace(/[^a-z0-9]+/gi, "");
+    if (compact.length >= 4 && lower.includes(compact.toLowerCase())) score += 2;
   }
   if (productName?.trim()) {
     const nameLower = productName.trim().toLowerCase();
@@ -140,24 +144,33 @@ export function extractProductLinksFromHtml(
 }
 
 /**
- * Schedule short codes (BPR04) map to OEM catalog families (BPRO4 / BionicPro4).
+ * Schedule short codes (BPR04 / BPRO4 / BPRO5) map to OEM catalog families.
  * Exported for tests.
  */
 export function prudentialScheduleFamilyTokens(model: string): string[] {
-  const lead = /^([A-Z]{2,4}\d{1,2})/i.exec(model.trim());
-  if (!lead) return [];
-  const code = lead[1]!.toUpperCase();
+  const upper = model.trim().toUpperCase();
   const out: string[] = [];
-  const bpr = /^BPR(\d{1,2})$/.exec(code);
+
+  const bpro = /^BPRO(\d{1,2})\b/.exec(upper);
+  if (bpro) {
+    const num = Number.parseInt(bpro[1]!, 10);
+    const padded = String(num).padStart(2, "0");
+    out.push(`BPRO${num}`, `BPR${padded}`, "BionicPro4", "biopro4", `bpro${num}`);
+  }
+
+  const bpr = /^BPR(\d{1,2})\b/.exec(upper);
   if (bpr) {
     const num = Number.parseInt(bpr[1]!, 10);
-    out.push(`BPRO${num}`, "BPRO4", "BionicPro4", "biopro4", "bpro4");
+    const padded = String(num).padStart(2, "0");
+    out.push(`BPRO${num}`, `BPR${padded}`, "BionicPro4", "biopro4", "bpro4");
   }
-  const pSeries = /^P(\d{1,3})$/.exec(code);
+
+  const pSeries = /^P(\d{1,3})\b/.exec(upper);
   if (pSeries) {
     out.push(`P${pSeries[1]}`, `p${pSeries[1]}`);
   }
-  return out;
+
+  return [...new Set(out)];
 }
 
 /** Known prulite.com product slugs for Prudential schedule families. */
@@ -171,7 +184,16 @@ export function pruliteProductSlugsFromModel(model: string): string[] {
     }
     if (slugs.length === 0) slugs.push("biopro4", "bpro4-per");
   }
+  if (/^BPR05|^BPRO5/.test(upper)) {
+    if (/\bLIN\b/.test(upper) || /\bFLSH\b/.test(upper)) {
+      slugs.push("bpro5-linear", "bpro5");
+    }
+    if (slugs.length === 0) slugs.push("bpro5");
+  }
   if (/^P43\b/.test(upper)) slugs.push("p43-d1w", "p43");
+  if (/^BPR02|^BPRO2/.test(upper)) slugs.push("bpro2");
+  if (/^MWR\b/.test(upper)) slugs.push("mwr");
+  if (/^BIO-LIN\b/.test(upper)) slugs.push("bio-lin");
   return [...new Set(slugs)];
 }
 
@@ -197,6 +219,7 @@ function collectSearchTokens(
   for (const t of oemSiteSearchQueries(model ?? "", productName)) add(t);
   for (const t of model ? scheduleModelConfigTokens(model) : []) add(t);
   for (const t of model ? prudentialScheduleFamilyTokens(model) : []) add(t);
+  for (const t of model ? peerlessScheduleFamilyTokens(model) : []) add(t);
 
   const desc = line.scheduleDescription?.trim();
   if (desc) {
@@ -207,7 +230,32 @@ function collectSearchTokens(
       }
     }
   }
-  return ordered.slice(0, 10);
+  return ordered.slice(0, 14);
+}
+
+/** Known Acuity catalog URLs for common Peerless order-code families (drawing typos included). */
+function peerlessAcuityCatalogUrlGuesses(
+  line: Pick<
+    FixtureScheduleLineDraft,
+    "model" | "catalogNumber" | "productName" | "scheduleDescription"
+  >
+): string[] {
+  const model = scheduleModelNumber(line) ?? "";
+  if (!model.trim()) return [];
+  const upper = model.toUpperCase();
+  const context = `${upper} ${scheduleProductName(line) ?? ""} ${line.scheduleDescription ?? ""}`.toUpperCase();
+  const openFamily =
+    peerlessScheduleFamilyTokens(model).some((t) => /OPM4|OPM|OPEN LED/i.test(t)) ||
+    /^OFM\b|^OFM-/.test(upper);
+  const linearPendant =
+    /\bLLP\b|LINEAR.*PEND|PENDANT|\b22FT\b|\bMSL\d?\b/i.test(context);
+
+  if (openFamily && linearPendant) {
+    return [
+      "https://www.acuitybrands.com/products/detail/366100/peerless/open-led-suspended/opm4-led-indirect-direct-suspended",
+    ];
+  }
+  return [];
 }
 
 async function fetchSitemapUrls(domain: string): Promise<string[]> {
@@ -288,6 +336,16 @@ async function rankAcuityBrandsCatalog(
     line.scheduleDescription?.trim().slice(0, 96) ?? null,
   ].filter(Boolean) as string[];
 
+  for (const url of peerlessAcuityCatalogUrlGuesses(line)) {
+    ranked.set(
+      url,
+      Math.max(
+        ranked.get(url) ?? 0,
+        scoreProductUrlForTokens(url, tokens, productName) + 14
+      )
+    );
+  }
+
   for (const q of queries.slice(0, 4)) {
     if (fetches.count >= MAX_FETCH_ATTEMPTS) break;
     fetches.count++;
@@ -310,9 +368,9 @@ async function rankAcuityBrandsCatalog(
 }
 
 /**
- * Discover product/spec URLs using sitemap + site search + slug paths — no LLM.
+ * Rank likely OEM product/spec URLs from sitemap + site search + slug paths — no LLM.
  */
-export async function deterministicManufacturerProductSearch(
+export async function rankManufacturerProductUrlCandidates(
   line: Pick<
     FixtureScheduleLineDraft,
     | "tag"
@@ -324,12 +382,11 @@ export async function deterministicManufacturerProductSearch(
     | "scheduleDescription"
   >,
   site: OfficialManufacturerSite
-): Promise<OpenAiFixtureManufacturerSearch | null> {
+): Promise<string[]> {
   const tokens = collectSearchTokens(line);
-  if (tokens.length === 0) return null;
+  if (tokens.length === 0) return [];
   const model = scheduleModelNumber(line) ?? "";
   const productName = scheduleProductName(line);
-  const urlContext = { productName, scheduleModel: model };
 
   const primaryHost = normalizeHost(site.officialDomain);
   const allowed = [...site.allowedDomains].sort((a, b) => {
@@ -421,49 +478,86 @@ export async function deterministicManufacturerProductSearch(
     }
     return b[1] - a[1];
   });
+
+  return sorted.map(([url]) => url);
+}
+
+/**
+ * Discover product/spec URLs using sitemap + site search + slug paths — no LLM.
+ */
+export async function deterministicManufacturerProductSearch(
+  line: Pick<
+    FixtureScheduleLineDraft,
+    | "tag"
+    | "manufacturer"
+    | "model"
+    | "catalogNumber"
+    | "productName"
+    | "description"
+    | "scheduleDescription"
+  >,
+  site: OfficialManufacturerSite
+): Promise<OpenAiFixtureManufacturerSearch | null> {
+  const tokens = collectSearchTokens(line);
+  if (tokens.length === 0) return null;
+  const model = scheduleModelNumber(line) ?? "";
+  const productName = scheduleProductName(line);
+  const urlContext = { productName, scheduleModel: model };
+  const allowed = site.allowedDomains;
+  const sorted = await rankManufacturerProductUrlCandidates(line, site);
   if (sorted.length === 0) return null;
 
   let specSheetUrl: string | null = null;
   let productPageUrl: string | null = null;
+  const productCandidates: string[] = [];
+  let fetches = 0;
 
-  for (const [url] of sorted) {
+  for (const url of sorted) {
     if (fetches >= MAX_FETCH_ATTEMPTS) break;
     const normalized = normalizeManufacturerCatalogUrl(url);
     if (!normalized) continue;
     if (!oemProductUrlPlausible(normalized, urlContext)) continue;
-    const isPdf = normalized.toLowerCase().includes(".pdf");
-    if (isPdf && specSheetUrl) continue;
-    if (!isPdf && productPageUrl) continue;
 
     fetches++;
     const fetched = await fetchDocumentWithCap(normalized);
     if (fetched.kind === "error") continue;
     const finalUrl = normalizeManufacturerCatalogUrl(fetched.finalUrl || normalized) ?? normalized;
     if (fetched.kind === "pdf") {
-      specSheetUrl = finalUrl;
-    } else if (fetched.kind === "html") {
-      productPageUrl = finalUrl;
+      if (!specSheetUrl) specSheetUrl = finalUrl;
+      continue;
     }
-    if (productPageUrl && specSheetUrl) break;
-    if (productPageUrl && !isPdf) break;
+    if (fetched.kind === "html") {
+      productCandidates.push(finalUrl);
+      if (productCandidates.length >= MAX_PRODUCT_PAGE_CANDIDATES) break;
+    }
+  }
+
+  for (const page of productCandidates) {
+    if (specSheetUrl) break;
+    if (fetches >= MAX_FETCH_ATTEMPTS) break;
+    fetches++;
+    try {
+      const { html, finalUrl } = await fetchHtmlWithCap(page);
+      const spec = discoverSpecSheetPdfUrlFromHtml(html, finalUrl, allowed);
+      if (spec) {
+        specSheetUrl = spec;
+        productPageUrl = normalizeManufacturerCatalogUrl(finalUrl) ?? finalUrl;
+        break;
+      }
+      if (!productPageUrl) {
+        productPageUrl = normalizeManufacturerCatalogUrl(finalUrl) ?? finalUrl;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  if (!productPageUrl && productCandidates[0]) {
+    productPageUrl = normalizeManufacturerCatalogUrl(productCandidates[0]) ?? productCandidates[0];
   }
 
   if (!productPageUrl && specSheetUrl) {
     productPageUrl = specSheetUrl;
-  }
-
-  if (
-    productPageUrl &&
-    !specSheetUrl &&
-    !productPageUrl.toLowerCase().endsWith(".pdf") &&
-    fetches < MAX_FETCH_ATTEMPTS
-  ) {
-    try {
-      const { html, finalUrl } = await fetchHtmlWithCap(productPageUrl);
-      specSheetUrl = discoverSpecSheetPdfUrlFromHtml(html, finalUrl, allowed);
-    } catch {
-      /* spec discovery optional */
-    }
   }
 
   if (!productPageUrl && !specSheetUrl) return null;

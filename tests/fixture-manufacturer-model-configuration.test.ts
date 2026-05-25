@@ -34,8 +34,8 @@ OPM4 LLP 16FT 80CRI 40K 277V
     });
 
     expect(assessment.completeness).toBeGreaterThanOrEqual(MODEL_CONFIG_INCOMPLETE_THRESHOLD);
-    expect(assessment.reviewSegments.length).toBe(0);
-    expect(isModelConfigurationIncomplete(assessment)).toBe(false);
+    expect(assessment.reviewSegments).toEqual(["MSL8", "I910LMF"]);
+    expect(isModelConfigurationIncomplete(assessment)).toBe(true);
   });
 
   it("treats fully matched tokens as complete", () => {

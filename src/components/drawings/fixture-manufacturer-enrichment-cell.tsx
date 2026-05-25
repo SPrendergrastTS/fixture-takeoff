@@ -17,6 +17,7 @@ import {
 import {
   reprocessManufacturerEnrichmentPhaseAction,
 } from "@/app/(app)/actions";
+import { ManufacturerOrderCodeGuide, shouldShowOrderCodeGuide } from "@/components/drawings/manufacturer-order-code-guide";
 import { ThinkingProgressPanel } from "@/components/drawings/thinking-progress-panel";
 import { FixtureManufacturerDocLinkCell } from "@/components/drawings/fixture-manufacturer-doc-link-cell";
 import { FixtureProductImageCell } from "@/components/drawings/fixture-product-image-cell";
@@ -25,6 +26,7 @@ import {
   buildManufacturerVerificationGapSummary,
   verificationIssuesForEnrichment,
 } from "@/lib/services/fixtureManufacturerVerificationIssues";
+import { buildOrderCodeGuideBreakdown, orderCodeHasGuidePlaceholders } from "@/lib/services/fixtureManufacturerOrderCodeGuide.service";
 import {
   hitlManufacturerUrlHints,
   manufacturerOutboundLinksVisible,
@@ -421,13 +423,13 @@ function hitlRetryGuidance(
 
   if (needsUrlHints(enrichment)) {
     return {
-      title: "We couldn't find links for this row",
+      title: "Need spec sheet PDF",
       intro:
-        "Each fixture is looked up separately. This one didn't get a product page or spec sheet yet — even when a similar row on the same schedule did (same brand, same product family like OPM4).",
+        "Find the OEM cut sheet PDF on the manufacturer site. We read the ordering guide and check each segment of the order code.",
       bullets: [
-        "If another row (e.g. L2A) already has links, paste the same product page URL here — length and options come from the spec sheet, not the URL.",
-        "Or search peerlesslighting.com / acuitybrands.com for this model number and paste what you find.",
-        "Click Retry lookup after pasting — we'll read the spec in a browser (may take 15–30 seconds).",
+        "Search acuitybrands.com for the series code (e.g. OPM4) if auto-lookup fails.",
+        "Paste the spec sheet PDF link below, then click Retry lookup.",
+        "We confirm the model # segment-by-segment against the ordering guide — product page is optional.",
       ],
     };
   }
@@ -533,10 +535,12 @@ function hitlGuidanceBannerTone(
 
 function showResolvedCatalogBanner(
   enrichment: FixtureManufacturerEnrichment | undefined,
-  scheduleModel: string
+  scheduleModel: string,
+  finalizedModel?: string | null
 ): boolean {
-  const resolved = enrichment?.resolvedModel?.trim();
+  const resolved = finalizedModel?.trim() || enrichment?.resolvedModel?.trim();
   if (!resolved) return false;
+  if (orderCodeHasGuidePlaceholders(resolved)) return true;
   if (enrichment?.modelResolutionNotes?.trim()) return true;
   return resolved.toUpperCase() !== scheduleModel.trim().toUpperCase();
 }
@@ -622,8 +626,21 @@ export function FixtureManufacturerEnrichmentCell({
   }, [localEnrichment, scheduleModel]);
   const displayTag = tag ?? line.tag;
   const resolvedCatalogBanner = MANUFACTURER_BANNER_STYLES.sky;
-  const showResolvedCatalog = showResolvedCatalogBanner(localEnrichment, scheduleModel);
+  const orderCodeGuide = React.useMemo(
+    () => buildOrderCodeGuideBreakdown(scheduleModel, localEnrichment),
+    [scheduleModel, localEnrichment]
+  );
+  const showOrderCodeGuide = shouldShowOrderCodeGuide(orderCodeGuide);
   const resolvedModel = localEnrichment?.resolvedModel?.trim() ?? "";
+  const displayResolvedModel =
+    orderCodeGuide?.finalizedModel?.trim() ||
+    (orderCodeHasGuidePlaceholders(resolvedModel) ? resolvedModel : "") ||
+    resolvedModel;
+  const showResolvedCatalog = showResolvedCatalogBanner(
+    localEnrichment,
+    scheduleModel,
+    displayResolvedModel
+  );
 
   const toolbarIdentityLabel = React.useMemo(() => {
     const manufacturer = line.manufacturer?.trim();
@@ -923,7 +940,7 @@ export function FixtureManufacturerEnrichmentCell({
                 <div className={hitlGuidanceBanner.box} role="status">
                   <p className={hitlGuidanceBanner.title}>{retryGuidance.title}</p>
                   <p className="mt-1 text-muted-foreground">{retryGuidance.intro}</p>
-                  {retryGuidance.modelComparison ? (
+                  {retryGuidance.modelComparison && !showOrderCodeGuide ? (
                     <div className="mt-2 flex flex-col gap-2">
                       <div className="min-w-0 rounded border border-border/60 bg-background/40 px-2 py-1.5">
                         <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -942,6 +959,15 @@ export function FixtureManufacturerEnrichmentCell({
                         </p>
                       </div>
                     </div>
+                  ) : localEnrichment?.modelConfigurationCompleteness != null &&
+                    scheduleModel.trim() ? (
+                    <p className="mt-2 text-[11px] text-muted-foreground">
+                      Order code{" "}
+                      {Math.round(localEnrichment.modelConfigurationCompleteness * 100)}% confirmed
+                      {localEnrichment.unknownConfigurationItems?.length
+                        ? ` — ${localEnrichment.unknownConfigurationItems.length} segment(s) still open on the spec sheet`
+                        : " — spec sheet PDF needed to finish"}
+                    </p>
                   ) : null}
                   {retryGuidance.bullets.length > 0 ? (
                     <ul className="mt-1.5 list-disc space-y-1 pl-4 text-muted-foreground">
@@ -951,6 +977,9 @@ export function FixtureManufacturerEnrichmentCell({
                     </ul>
                   ) : null}
                 </div>
+                {showOrderCodeGuide ? (
+                  <ManufacturerOrderCodeGuide breakdown={orderCodeGuide} compact />
+                ) : null}
                 <div className="grid gap-3">
                   <div className="space-y-1.5">
                     <Label htmlFor={`hitl-mfr-${displayTag}`}>Manufacturer</Label>
@@ -995,20 +1024,6 @@ export function FixtureManufacturerEnrichmentCell({
                     </div>
                   ) : null}
                   <div className="space-y-1.5">
-                    <Label htmlFor={`hitl-product-${displayTag}`}>Product page URL</Label>
-                    <Input
-                      id={`hitl-product-${displayTag}`}
-                      className="h-8 text-xs"
-                      type="url"
-                      placeholder="https://…"
-                      value={hints.productPageUrl ?? ""}
-                      onChange={(e) =>
-                        setHints((h) => ({ ...h, productPageUrl: e.target.value }))
-                      }
-                      disabled={reprocessing}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
                     <Label htmlFor={`hitl-spec-${displayTag}`}>Spec sheet URL</Label>
                     <Input
                       id={`hitl-spec-${displayTag}`}
@@ -1022,9 +1037,26 @@ export function FixtureManufacturerEnrichmentCell({
                       disabled={reprocessing}
                     />
                     <p className="text-[10px] text-muted-foreground">
-                      Paste here if the agent could not auto-discover one. Agent verifies
-                      it&apos;s a PDF on the manufacturer&apos;s domain before saving.
+                      Primary source for verifying the order code. Paste here if the agent
+                      could not auto-discover one.
                     </p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`hitl-product-${displayTag}`}>
+                      Product page URL{" "}
+                      <span className="font-normal text-muted-foreground">(optional)</span>
+                    </Label>
+                    <Input
+                      id={`hitl-product-${displayTag}`}
+                      className="h-8 text-xs"
+                      type="url"
+                      placeholder="https://…"
+                      value={hints.productPageUrl ?? ""}
+                      onChange={(e) =>
+                        setHints((h) => ({ ...h, productPageUrl: e.target.value }))
+                      }
+                      disabled={reprocessing}
+                    />
                   </div>
                 </div>
                 <div className="space-y-3">
@@ -1082,12 +1114,16 @@ export function FixtureManufacturerEnrichmentCell({
                 </div>
               ) : null}
 
-              {showResolvedCatalog ? (
+              {showOrderCodeGuide ? (
+                <ManufacturerOrderCodeGuide breakdown={orderCodeGuide} />
+              ) : null}
+
+              {showResolvedCatalog && !showOrderCodeGuide ? (
                 <div className={resolvedCatalogBanner.box} role="status">
                   <p className={resolvedCatalogBanner.title}>OEM catalog # (resolved)</p>
-                  <p className="mt-1 font-mono text-foreground">{resolvedModel}</p>
+                  <p className="mt-1 font-mono text-foreground">{displayResolvedModel}</p>
                   {scheduleModel &&
-                  resolvedCatalogDiffersFromSchedule(resolvedModel, scheduleModel) ? (
+                  resolvedCatalogDiffersFromSchedule(displayResolvedModel, scheduleModel) ? (
                     <div className="mt-1 text-muted-foreground">
                       <p>Schedule had:</p>
                       <p className="mt-0.5 font-mono text-foreground">{scheduleModel}</p>
@@ -1097,7 +1133,7 @@ export function FixtureManufacturerEnrichmentCell({
                     <p className="mt-2 text-muted-foreground">
                       {localEnrichment.modelResolutionNotes}
                     </p>
-                  ) : resolvedCatalogDiffersFromSchedule(resolvedModel, scheduleModel) ? (
+                  ) : resolvedCatalogDiffersFromSchedule(displayResolvedModel, scheduleModel) ? (
                     <p className="mt-2 text-muted-foreground">
                       Confirm the resolved order code matches your schedule — update the row
                       if the schedule text was wrong.

@@ -25,12 +25,15 @@ import {
   parseFixtureAgentMemoryPayload,
 } from "@/schemas/fixtureAgentMemory";
 import {
+  FIXTURE_SCHEDULE_DRAFT_PREVIEW_WARNING,
   filterFixtureScheduleIssueWarnings,
   fixtureSchedulePipelineTraceV1Schema,
   type FixtureScheduleLineDraft,
   type FixtureSchedulePipelineStepReport,
   type FixtureSchedulePreviewV1,
 } from "@/schemas/fixtureSchedule";
+import type { DocumentExtractionPlan } from "@/schemas/fixtureScheduleAgent";
+import type { ExtractionQualitySummary } from "@/lib/services/fixtureScheduleExtractionQuality.service";
 import {
   fixtureScheduleAgentTraceSchema,
   type FixtureScheduleAgentTrace,
@@ -40,6 +43,7 @@ import {
 
 import {
   assertExtractionNotCancelled,
+  assertOpenAiConfigured,
   ExtractionCancelledError,
   isExtractionRunCancelled,
   generateExecutiveDescriptionsForLines,
@@ -51,6 +55,7 @@ import {
 import { getFixtureStandingRulesPromptBlock } from "@/lib/services/fixtureAgentMemory.service";
 import { PdfPageRenderCache } from "@/lib/services/fixtureScheduleAgent/pdfPageRender.service";
 
+import { assertLegacyFixturePipelineAllowed } from "@/lib/services/fixturePipelineMode.service";
 import { runDiscoverPhase, DiscoverPhaseError } from "@/lib/services/fixtureScheduleAgent/phases/discover";
 import { runSurveyPhase, SurveyPhaseError, tableParseGroundingByTag } from "@/lib/services/fixtureScheduleAgent/phases/survey";
 import { runReadPhase, ReadPhaseError } from "@/lib/services/fixtureScheduleAgent/phases/read";
@@ -116,6 +121,8 @@ async function recordScheduleLayoutMemory(
  * ------------------------------------------------------------------------- */
 
 export async function runFixtureScheduleAgent(runId: string): Promise<void> {
+  assertLegacyFixturePipelineAllowed();
+
   const run = await getFixtureScheduleExtractionRunById(runId);
   if (!run) return;
   if (run.status === "succeeded" || run.status === "failed" || run.status === "cancelled") {
@@ -157,6 +164,8 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
   }
 
   try {
+    assertOpenAiConfigured();
+
     const upload = await getDrawingUploadById(run.drawingUploadId);
     if (!upload) throw new Error("Drawing upload not found.");
     const organizationId = await resolveOrganizationIdForDrawingUpload(upload);
@@ -250,6 +259,49 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
     await persistTrace();
     await assertExtractionNotCancelled(runId);
 
+    let lastPreviewPersistAt = 0;
+
+    async function persistPreviewDraft(
+      draftLines: FixtureScheduleLineDraft[],
+      draftPlan: DocumentExtractionPlan,
+      partial: boolean,
+      extractionQuality?: ExtractionQualitySummary
+    ): Promise<void> {
+      if (draftLines.length === 0) return;
+
+      const previewWarnings = partial
+        ? [FIXTURE_SCHEDULE_DRAFT_PREVIEW_WARNING, ...warnings]
+        : [...warnings];
+
+      const preview: FixtureSchedulePreviewV1 = {
+        version: 1,
+        lines: draftLines,
+        warnings: filterFixtureScheduleIssueWarnings(previewWarnings).slice(0, 40),
+        schedulePageNumbers: discover.schedulePageNumbers,
+        pagesProcessed: discover.inventory.pages.length,
+        pageCount: discover.inventory.pageCount,
+        extractionQuality,
+        documentSchema: draftPlan,
+        surveyReport: survey.report,
+      };
+
+      await updateFixtureScheduleExtractionRun(runId, {
+        previewJson: JSON.stringify(preview),
+      });
+    }
+
+    async function persistPreviewDraftThrottled(
+      draftLines: FixtureScheduleLineDraft[],
+      draftPlan: DocumentExtractionPlan,
+      partial = true,
+      extractionQuality?: ExtractionQualitySummary
+    ): Promise<void> {
+      const now = Date.now();
+      if (now - lastPreviewPersistAt < 4000) return;
+      lastPreviewPersistAt = now;
+      await persistPreviewDraft(draftLines, draftPlan, partial, extractionQuality);
+    }
+
     /* ---- Synthesize → Enrich → Reconcile → Evaluate (with bounded retry) */
     const priorHints = await getDocumentPlanHints(organizationId, survey.report.layoutFamily);
     let revision: import("@/schemas/fixtureScheduleAgent").PlanRevision | undefined;
@@ -291,6 +343,8 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
       });
       await persistTrace();
       await assertExtractionNotCancelled(runId);
+      lastPreviewPersistAt = Date.now();
+      await persistPreviewDraft(lines, synth.plan, true);
 
       // ---- Enrich (full on pass 0; targeted OEM retry on later passes) ----
       if (pass === 0) {
@@ -322,9 +376,14 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
             onRowCheckpoint: async (tag) => {
               enrichedTags.add(tag);
             },
+            onPreviewLines: async (snapshotLines) => {
+              await persistPreviewDraftThrottled(snapshotLines, synth.plan, true);
+            },
           });
           lines = enrich.lines;
           warnings.push(...filterFixtureScheduleIssueWarnings(enrich.warnings));
+          lastPreviewPersistAt = Date.now();
+          await persistPreviewDraft(lines, synth.plan, true);
           steps.push(
             report("enrich", t, true, undefined, {
               verified: lines.filter(
@@ -354,9 +413,14 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
             plan: synth.plan,
             organizationId,
             shouldAbort: () => isExtractionRunCancelled(runId),
+            onPreviewLines: async (snapshotLines) => {
+              await persistPreviewDraftThrottled(snapshotLines, synth.plan, true);
+            },
           });
           lines = enrich.lines;
           warnings.push(...filterFixtureScheduleIssueWarnings(enrich.warnings));
+          lastPreviewPersistAt = Date.now();
+          await persistPreviewDraft(lines, synth.plan, true);
           steps.push(
             report("enrich", t, true, undefined, {
               mode: "oem_retry",
@@ -403,6 +467,8 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
         ],
       });
       await persistTrace();
+      lastPreviewPersistAt = Date.now();
+      await persistPreviewDraft(lines, synth.plan, true, reconcile.extractionQuality);
       await assertExtractionNotCancelled(runId);
 
       const executiveDescriptionsPromise = generateExecutiveDescriptionsForLines(lines).catch(
@@ -488,11 +554,13 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
       agentTrace,
     };
 
+    await updateFixtureScheduleExtractionRun(runId, {
+      previewJson: JSON.stringify(preview),
+    });
     await setStep("done:ready");
     await updateFixtureScheduleExtractionRun(runId, {
       status: "succeeded",
       finishedAt: new Date(),
-      previewJson: JSON.stringify(preview),
     });
   } catch (e) {
     if (e instanceof ExtractionCancelledError || (await isExtractionRunCancelled(runId))) {

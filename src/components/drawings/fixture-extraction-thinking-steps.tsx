@@ -9,6 +9,9 @@ export function FixtureExtractionThinkingSteps({
   runComplete = false,
   onStop,
   aborting,
+  ariaLabel = "Extraction progress",
+  completeMessage = "Schedule ready for review",
+  defaultExpanded = false,
 }: {
   steps: ExtractionThinkingStep[];
   /** Brief completion state — mark steps done for the progress panel. */
@@ -16,6 +19,9 @@ export function FixtureExtractionThinkingSteps({
   runComplete?: boolean;
   onStop?: () => void;
   aborting?: boolean;
+  ariaLabel?: string;
+  completeMessage?: string;
+  defaultExpanded?: boolean;
 }) {
   const displaySteps = showAllSteps
     ? steps.map((s) => ({ ...s, state: "done" as const }))
@@ -25,8 +31,9 @@ export function FixtureExtractionThinkingSteps({
     <ThinkingProgressPanel
       steps={displaySteps}
       runComplete={runComplete || showAllSteps}
-      ariaLabel="Extraction progress"
-      completeMessage="Schedule ready for review"
+      ariaLabel={ariaLabel}
+      completeMessage={completeMessage}
+      defaultExpanded={defaultExpanded}
       onStop={onStop}
       aborting={aborting}
     />

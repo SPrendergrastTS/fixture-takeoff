@@ -1,19 +1,22 @@
 /**
  * Stored-file download. Public reads are dangerous because uploads are scoped to the org —
- * defense-in-depth via Clerk's `auth.protect()` on top of proxy.ts. Cache header is
+ * defense-in-depth via {@link requireUserId} on top of proxy.ts. Cache header is
  * `private` so CDNs cannot return a previously fetched response to a different signed-in
  * user.
  */
 import { NextResponse } from "next/server";
-import { auth } from "@clerk/nextjs/server";
 
+import { requireUserId } from "@/lib/auth/requireUser";
 import { loadStoredFileForDownload } from "@/lib/services/stored-file.service";
 
 export async function GET(
   _req: Request,
   context: { params: Promise<{ fileId: string }> }
 ) {
-  await auth.protect();
+  const authz = await requireUserId();
+  if (!authz.ok) {
+    return new NextResponse("Unauthorized", { status: 401 });
+  }
 
   const { fileId } = await context.params;
   const file = await loadStoredFileForDownload(fileId);

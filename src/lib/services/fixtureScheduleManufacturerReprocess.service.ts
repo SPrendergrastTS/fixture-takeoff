@@ -1,4 +1,8 @@
 import { isOpenAiConfigured } from "@/lib/env";
+import {
+  isLeanFixturePipelineEnabled,
+  LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE,
+} from "@/lib/services/fixturePipelineMode.service";
 import { sanitizeReachableSearchUrls } from "@/lib/services/fixtureManufacturerCatalogGrounding.service";
 import { runManufacturerLookupAgent } from "@/lib/services/fixtureScheduleExtractionAgent.service";
 import {
@@ -231,6 +235,9 @@ export async function runManufacturerReprocessPhase(
   hints: FixtureManufacturerReprocessHints,
   ctx: ReprocessPhaseContext = {}
 ): Promise<ReprocessPhaseResult> {
+  if (isLeanFixturePipelineEnabled()) {
+    return { ok: false, error: LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE };
+  }
   if (!isOpenAiConfigured()) return reprocessConfigError();
 
   if (phase === "prepare") {
@@ -328,6 +335,9 @@ export async function reprocessFixtureManufacturerEnrichment(
   hints: FixtureManufacturerReprocessHints,
   options?: { organizationId?: string | null }
 ): Promise<ReprocessFixtureManufacturerResult> {
+  if (isLeanFixturePipelineEnabled()) {
+    return { ok: false, error: LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE };
+  }
   const orgCtx = { organizationId: options?.organizationId };
   const prepare = await runManufacturerReprocessPhase("prepare", line, hints);
   if (!prepare.ok) return prepare;

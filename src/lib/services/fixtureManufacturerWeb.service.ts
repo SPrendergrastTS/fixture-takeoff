@@ -114,7 +114,7 @@ export function modelSearchTokens(model: string): string[] {
     for (const t of scheduleModelConfigTokens(raw)) add(t);
   } else {
     add(raw);
-    for (const part of raw.split(/[\s,/|;]+/)) {
+    for (const part of raw.split(/[\s,/|;+-]+/)) {
       if (/^[A-Za-z0-9][A-Za-z0-9.-]{2,}$/.test(part)) add(part);
     }
     const compact = raw.replace(/\s+/g, "");
@@ -122,6 +122,176 @@ export function modelSearchTokens(model: string): string[] {
     if (lead?.[1]) add(lead[1]);
   }
   return tokens.slice(0, 6);
+}
+
+/** Product family / series strings for OEM site search boxes. */
+export function productNameSearchQueries(productName: string): string[] {
+  const name = productName.trim();
+  if (!name) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (t: string | null | undefined) => {
+    const s = (t ?? "").trim();
+    if (s.length < 3) return;
+    const key = s.toUpperCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(s);
+  };
+
+  add(name);
+
+  const words = name
+    .split(/\s+/)
+    .map((w) => w.replace(/[^A-Za-z0-9-]/g, ""))
+    .filter((w) => w.length >= 3 && !/^(led|with|and|the|for|gen)$/i.test(w));
+
+  if (words.length >= 2) add(words.slice(0, 2).join(" "));
+  if (words.length >= 3) add(words.slice(0, 3).join(" "));
+
+  for (const t of modelSearchTokens(name)) add(t);
+
+  const slug = slugifyProductLabel(name);
+  if (slug.length >= 4) {
+    add(slug.replace(/-/g, " "));
+    add(slug);
+  }
+
+  return out.slice(0, 6);
+}
+
+/**
+ * Catalog # formatting variants for OEM site search (139-2512, 1392512, 139 2512, …).
+ * Used for search queries — post-fetch matching uses {@link catalogMatchVariants}.
+ */
+export function catalogSearchQueryVariants(model: string): string[] {
+  const raw = sanitizeFixtureIdentifier(model) ?? model.trim();
+  if (!raw) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (t: string | null | undefined) => {
+    const s = (t ?? "").trim();
+    if (s.length < 3) return;
+    if (SCHEDULE_MODEL_PLACEHOLDER_RE.test(s)) return;
+    const key = s.toUpperCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(s);
+  };
+
+  for (const v of catalogMatchVariants(raw)) add(v);
+
+  add(raw.replace(/[\s_./|\\]+/g, ""));
+  add(raw.replace(/[\s\-_./|\\]+/g, ""));
+
+  if (raw.includes("-")) add(raw.replace(/-/g, " "));
+  if (/\s/.test(raw)) add(raw.replace(/\s+/g, "-"));
+
+  const compactKey = catalogCompactKey(raw);
+  if (compactKey.length >= 6) {
+    add(compactKey);
+    if (compactKey.length >= 8) {
+      add(compactKey.slice(0, 6));
+      add(compactKey.slice(0, 8));
+    }
+  }
+
+  const parts = raw.split(/[\s,/|;]+/).filter((p) =>
+    /^[A-Za-z0-9][A-Za-z0-9.-]{2,}$/.test(p)
+  );
+  if (parts.length >= 2) {
+    add(parts.slice(0, 2).join(" "));
+    add(parts.slice(0, 2).join("-"));
+    add(parts.slice(0, 2).join(""));
+  }
+
+  return out.slice(0, 10);
+}
+
+/** Split dash/space delimited order codes into segments (OFM-LLP-22FT → OFM, LLP, 22FT). */
+export function scheduleOrderCodeSegments(model: string): string[] {
+  const raw = sanitizeFixtureIdentifier(model) ?? model.trim();
+  if (!raw) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (t: string) => {
+    const s = t.trim();
+    if (s.length < 2) return;
+    if (SCHEDULE_MODEL_PLACEHOLDER_RE.test(s)) return;
+    const key = s.toUpperCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(s);
+  };
+  for (const part of raw.split(/[-\s,/|;]+/)) {
+    if (/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(part)) add(part);
+  }
+  return out;
+}
+
+/**
+ * Peerless / Acuity catalog code synonyms (OFM on drawings → OPM4).
+ * Search-only phrases live in {@link peerlessScheduleFamilyTokens}.
+ */
+export function peerlessScheduleCatalogSynonyms(model: string): string[] {
+  const upper = model.trim().toUpperCase();
+  const first = scheduleOrderCodeSegments(model)[0]?.toUpperCase() ?? upper.split(/[-\s]+/)[0] ?? "";
+  const out: string[] = [];
+
+  if (/^OFM\d?$/.test(first) || upper.startsWith("OFM-") || upper.startsWith("OFM ")) {
+    out.push("OPM4", "OPM");
+  }
+  if (/^OPM4?\d?$/.test(first) || /\bOPM4\b/.test(upper)) {
+    out.push("OPM4", "OPM");
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Peerless / Acuity schedule family codes and common drawing typos.
+ * OFM on schedules is often OCR for OPM4 (Open LED Suspended).
+ */
+export function peerlessScheduleFamilyTokens(model: string): string[] {
+  const upper = model.trim().toUpperCase();
+  const out = [...peerlessScheduleCatalogSynonyms(model)];
+
+  if (out.length > 0) {
+    out.push("Open LED Suspended", "Open LED", "One Space");
+  }
+  if (/\bLLP\b/.test(upper)) {
+    out.push("Linear Pendant", "linear pendant");
+  }
+  return [...new Set(out)];
+}
+
+/** Tokens that count as a family match in an OEM product URL (includes typo synonyms). */
+export function scheduleFamilyUrlMatchTokens(
+  scheduleModel: string | null | undefined
+): string[] {
+  if (!scheduleModel?.trim()) return [];
+  const out = new Set<string>();
+  const add = (t: string) => {
+    const s = t.trim().toLowerCase();
+    if (s.length < 3) return;
+    out.add(s);
+    const slug = s.replace(/[^a-z0-9]+/g, "");
+    if (slug.length >= 3) out.add(slug);
+  };
+  const family = modelFamilyFromSchedule(scheduleModel);
+  if (family) add(family);
+  for (const seg of scheduleOrderCodeSegments(scheduleModel)) {
+    if (/^[A-Za-z]+\d*$/i.test(seg)) add(seg);
+  }
+  for (const syn of peerlessScheduleCatalogSynonyms(scheduleModel)) add(syn);
+  return [...out];
+}
+
+function urlMatchesScheduleFamily(
+  urlLower: string,
+  scheduleModel: string | null | undefined
+): boolean {
+  if (!scheduleModel?.trim()) return false;
+  return scheduleFamilyUrlMatchTokens(scheduleModel).some((t) => urlLower.includes(t));
 }
 
 /**
@@ -146,35 +316,48 @@ export function oemSiteSearchQueries(
 
   const raw = sanitizeFixtureIdentifier(model) ?? model.trim();
   if (raw) {
-    const parts = raw.split(/[\s,/|;]+/).filter((p) =>
-      /^[A-Za-z0-9][A-Za-z0-9.-]{2,}$/.test(p)
-    );
+    const dashParts = scheduleOrderCodeSegments(raw);
+    if (dashParts[0]) add(dashParts[0]);
+    for (const syn of peerlessScheduleFamilyTokens(raw)) add(syn);
 
-    if (parts[0]) add(parts[0]);
-
-    const compact = raw.replace(/\s+/g, "");
-    const lead = /^([A-Z]{1,4}\d{0,3})(?=[A-Z]|$)/i.exec(compact);
+    const compact = raw.replace(/[\s-]+/g, "");
+    const lead = /^([A-Z]{1,4}\d{0,3})/i.exec(compact);
     if (lead?.[1]) add(lead[1]);
 
-    for (const part of parts.slice(1)) {
+    if (productName?.trim()) {
+      for (const q of productNameSearchQueries(productName).slice(0, 4)) add(q);
+    }
+
+    for (const part of dashParts.slice(1)) {
       if (part.length <= 16) add(part);
     }
 
-    for (const t of modelSearchTokens(productName ?? "").slice(0, 3)) add(t);
+    const spaceParts = raw.split(/[\s,/|;]+/).filter((p) =>
+      /^[A-Za-z0-9][A-Za-z0-9.-]{2,}$/.test(p)
+    );
+    for (const part of spaceParts.slice(1)) {
+      if (part.length <= 16) add(part);
+    }
+
+    for (const v of catalogSearchQueryVariants(raw)) add(v);
 
     add(raw);
-  } else {
-    for (const t of modelSearchTokens(productName ?? "").slice(0, 4)) add(t);
+  } else if (productName?.trim()) {
+    for (const q of productNameSearchQueries(productName)) add(q);
   }
 
-  return out.slice(0, 8);
+  return out.slice(0, 14);
 }
 
-/** Schedule order-code family token (OPM4 LLP 16FT → OPM4). */
+/** Schedule order-code family token (OPM4 LLP 16FT → OPM4; OFM-LLP-22FT → OFM). */
 export function modelFamilyFromSchedule(model: string | null | undefined): string | null {
   const raw = model?.trim();
   if (!raw) return null;
-  const compact = raw.replace(/\s+/g, "");
+  const firstSeg = scheduleOrderCodeSegments(raw)[0];
+  if (firstSeg && /^[A-Za-z]+\d*$/i.test(firstSeg)) {
+    return firstSeg.toUpperCase();
+  }
+  const compact = raw.replace(/[\s-]+/g, "");
   const lead = /^([A-Z]{1,4}\d{0,3})/i.exec(compact);
   return lead?.[1]?.toUpperCase() ?? null;
 }
@@ -202,11 +385,10 @@ export function oemProductUrlPlausible(
 
   const family = modelFamilyFromSchedule(scheduleModel);
   if (family) {
-    const famLower = family.toLowerCase();
-    if (urlLower.includes(famLower)) return true;
+    if (urlMatchesScheduleFamily(urlLower, scheduleModel)) return true;
     if (
       urlLower.includes("acuitybrands.com/products/detail/") &&
-      !urlLower.includes(famLower)
+      !urlMatchesScheduleFamily(urlLower, scheduleModel)
     ) {
       return false;
     }
@@ -449,7 +631,7 @@ export function scheduleModelConfigTokens(model: string): string[] {
   if (!raw) return [];
   const tokens: string[] = [];
   const seen = new Set<string>();
-  for (const part of raw.split(/[\s,/|;+\-_]+/)) {
+  for (const part of raw.split(/[\s,|;+\-_]+/)) {
     const t = part.trim();
     if (t.length < 2) continue;
     if (SCHEDULE_MODEL_PLACEHOLDER_RE.test(t)) continue;
@@ -864,7 +1046,13 @@ export function productFamilyNameFromPageTitle(
     .trim();
 
   if (!name || name.length < 2 || name.length > 120) return null;
-  if (/^(home|products|lighting|fixtures)$/i.test(name)) return null;
+  if (
+    /^(home|products|lighting|fixtures|literature library|page not found|404 not found|not found|error|access denied|resources|downloads|support|contact us)$/i.test(
+      name
+    )
+  ) {
+    return null;
+  }
   return name;
 }
 
@@ -1315,7 +1503,8 @@ const SPEC_PDF_URL_HINT =
 const SPEC_DOC_PATH_HINT =
   /\/(?:datasheet|data-sheet|spec[-_]?sheet|cut[-_]?sheet|tech[-_]?sheet|technical(?:[-_]?sheet)?|product[-_]?sheet|submittal|attachment(?:s)?\/(?:datasheet|spec|cut[-_]?sheet|tech|product|literature)|downloads?\/(?:datasheet|spec|cut[-_]?sheet|tech|product|literature)|literature|brochure|product-data)\b/i;
 
-const NON_SPEC_PDF_HINT = /install(?:ation)?[\s_-]?instruction|instruction[\s_-]?sheet/i;
+const NON_SPEC_PDF_HINT =
+  /install(?:ation)?[\s_-]?instruction|instruction[\s_-]?sheet|spectral(?:[\s_-]?data)?(?:[\s_-]?sheet|[\s_-]?report)?|spectraldatasheet|doc_type=spectral|lm[\s-]?79(?:[\s-]?08)?|ies[\s_-]?file|photometric(?:[\s_-]?report)?|test[\s_-]?report|technical_bulletin/i;
 
 /** Rewrite brand subdomains (peerlesslighting.acuitybrands.com) to www.acuitybrands.com. */
 export function normalizeAcuityBrandsCatalogUrl(url: string): string | null {
@@ -1380,11 +1569,22 @@ export function coerceManufacturerSearchDocumentUrls(
 function looksLikeSpecDocumentUrl(url: string): boolean {
   const lower = url.toLowerCase();
   if (NON_SPEC_PDF_HINT.test(lower)) return false;
+  if (/acuitybrands\.com\/api\/products\/getasset/i.test(lower)) {
+    if (/doc_type=(?:spec_sheet|specsheet)/i.test(lower)) return true;
+    if (/doc_type=/i.test(lower)) return false;
+  }
   if (SPEC_PDF_URL_HINT.test(lower)) return true;
   // Extensionless spec/cut-sheet URLs (e.g. /attachment/datasheet/<sku>) —
   // accept only when the path has a strong word that says "this is a spec".
   if (SPEC_DOC_PATH_HINT.test(lower)) return true;
   return false;
+}
+
+/** True when a saved OEM PDF URL is spectral data, LM-79, install sheet, etc. */
+export function isRejectedNonSpecDocumentUrl(url: string | null | undefined): boolean {
+  const safe = safeHttpsUrl(url?.trim() ?? "");
+  if (!safe) return false;
+  return !looksLikeSpecDocumentUrl(safe);
 }
 
 function resolveManufacturerAssetUrl(raw: string, pageUrl: string): string | null {

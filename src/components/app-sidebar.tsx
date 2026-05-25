@@ -4,6 +4,7 @@ import * as React from "react"
 import Link from "next/link"
 
 import { NavMain } from "@/components/nav-main"
+import { NavUploads } from "@/components/nav-uploads"
 import { NavUser } from "@/components/nav-user"
 import {
   Sidebar,
@@ -14,14 +15,14 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar"
-import { FileUpIcon } from "lucide-react"
+import { DatabaseZapIcon, FileUpIcon } from "lucide-react"
 
 const data = {
   navMain: [
     {
-      title: "Uploads",
-      url: "/",
-      icon: <FileUpIcon />,
+      title: "Intake MVP",
+      url: "/intake",
+      icon: <DatabaseZapIcon />,
     },
   ],
 }
@@ -44,6 +45,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
       </SidebarHeader>
       <SidebarContent>
         <NavMain items={data.navMain} />
+        <NavUploads />
       </SidebarContent>
       <SidebarFooter>
         <NavUser />

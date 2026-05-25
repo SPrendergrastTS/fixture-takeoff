@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest";
 import {
   discoverSpecSheetPdfUrlFromHtml,
   allowedDomainsForBrand,
+  catalogSearchQueryVariants,
   isAllowedManufacturerHost,
   isOfficialManufacturerHost,
   isResellerHostname,
@@ -10,6 +11,7 @@ import {
   manufacturerDomainGuess,
   modelSearchTokens,
   oemSiteSearchQueries,
+  productNameSearchQueries,
   oemProductUrlPlausible,
   normalizeManufacturerKey,
   registrableDomain,
@@ -30,7 +32,8 @@ import {
   sniffImageMime,
   urlPathSearchTokens,
 } from "@/lib/services/fixtureManufacturerWeb.service";
-import { mergeSearchWithOfficialSite } from "@/lib/services/openAiFixtureManufacturerEnrich.service";
+import { mergeSearchWithOfficialSite, hasManufacturerSpecSheetUrl } from "@/lib/services/openAiFixtureManufacturerEnrich.service";
+import { pickBestSearch } from "@/lib/services/procurementAgent/navigate";
 import {
   applyManufacturerEnrichmentToLine,
   enrichmentAllowsGapFill,
@@ -132,6 +135,43 @@ describe("fixtureManufacturerWeb", () => {
     const fullIdx = queries.findIndex((q) => q.includes("MSL8"));
     expect(fullIdx).toBeGreaterThan(0);
     expect(queries.indexOf("OPM4")).toBeLessThan(fullIdx);
+    expect(queries).toContain("One Space Gen 2");
+  });
+
+  it("includes dashless and compact catalog variants in OEM site search", () => {
+    const queries = oemSiteSearchQueries("139-2512", "FLC220 LED");
+    expect(queries).toContain("1392512");
+    expect(queries).toContain("139-2512");
+    expect(queries.some((q) => q.includes("FLC220"))).toBe(true);
+    expect(catalogSearchQueryVariants("139-2512")).toEqual(
+      expect.arrayContaining(["139-2512", "1392512", "139 2512"])
+    );
+  });
+
+  it("prioritizes Peerless OPM4 synonyms when schedule says OFM (common drawing typo)", () => {
+    const model = "OFM-LLP-22FT-MSL8-80CRI-40K-ID10-MT-MVOLT-DARK-ZT-277-DOT-FI";
+    const queries = oemSiteSearchQueries(model, "22FT LED Linear Pendant");
+    expect(queries[0]).toBe("OFM");
+    expect(queries).toContain("OPM4");
+    expect(queries).toContain("LLP");
+    expect(queries).toContain("22FT");
+    expect(queries.indexOf("OPM4")).toBeLessThan(queries.length - 1);
+
+    const url =
+      "https://www.acuitybrands.com/products/detail/366100/peerless/open-led-suspended/opm4-led-indirect-direct-suspended";
+    expect(
+      oemProductUrlPlausible(url, {
+        productName: "22FT LED Linear Pendant",
+        scheduleModel: model,
+      })
+    ).toBe(true);
+  });
+
+  it("builds product name search queries from series labels", () => {
+    const queries = productNameSearchQueries("One Space Gen 2 Linear Pendant");
+    expect(queries[0]).toBe("One Space Gen 2 Linear Pendant");
+    expect(queries).toContain("One Space");
+    expect(queries.some((q) => /one space gen/i.test(q))).toBe(true);
   });
 
   it("rejects Acuity URLs whose slug does not match the OEM product family name", () => {
@@ -266,6 +306,60 @@ describe("fixtureManufacturerWeb", () => {
     expect(evaluation.tier).toBe("configurable");
     expect(evaluation.acceptForEnrichment).toBe(true);
     expect(evaluation.gapTokens.length).toBeGreaterThan(0);
+  });
+});
+
+describe("manufacturer spec sheet candidate probing", () => {
+  it("detects spec sheet URL presence", () => {
+    expect(hasManufacturerSpecSheetUrl(null)).toBe(false);
+    expect(
+      hasManufacturerSpecSheetUrl({
+        officialManufacturerDomain: "we-ef.com",
+        productPageUrl: "https://we-ef.com/products/flc220",
+        specSheetUrl: null,
+        productImageUrl: null,
+        confidence: 0.7,
+        modelMatchOnPage: false,
+        filledFields: {},
+        notes: null,
+        rejectionReason: null,
+      })
+    ).toBe(false);
+    expect(
+      hasManufacturerSpecSheetUrl({
+        officialManufacturerDomain: "we-ef.com",
+        productPageUrl: "https://we-ef.com/products/flc220",
+        specSheetUrl: "https://api.we-ef.com/v3/public/luminaires/flc220-led/pdf/flc220.pdf",
+        productImageUrl: null,
+        confidence: 0.9,
+        modelMatchOnPage: true,
+        filledFields: {},
+        notes: null,
+        rejectionReason: null,
+      })
+    ).toBe(true);
+  });
+
+  it("prefers search results with spec sheet over product page only", () => {
+    const productOnly = {
+      officialManufacturerDomain: "peerlesslighting.com",
+      productPageUrl: "https://www.acuitybrands.com/products/detail/123/wrong-product",
+      specSheetUrl: null,
+      productImageUrl: null,
+      confidence: 0.92,
+      modelMatchOnPage: true,
+      filledFields: {},
+      notes: null,
+      rejectionReason: null,
+    };
+    const withSpec = {
+      ...productOnly,
+      productPageUrl: "https://www.acuitybrands.com/products/detail/366100/peerless/open",
+      specSheetUrl: "https://img.acuitybrands.com/catalog/opm4.pdf",
+      confidence: 0.75,
+    };
+    expect(pickBestSearch(productOnly, withSpec)).toBe(withSpec);
+    expect(pickBestSearch(withSpec, productOnly)).toBe(withSpec);
   });
 });
 
@@ -722,6 +816,15 @@ describe("coerceManufacturerSearchDocumentUrls", () => {
     expect(coerced.specSheetUrl).toBe(pdf);
     expect(isLikelySpecDocumentUrl(pdf)).toBe(true);
   });
+
+  it("rejects Acuity spectral data and LM-79 PDF URLs as spec sheets", () => {
+    const spectral =
+      "https://www.acuitybrands.com/api/products/getasset/peerless/366100/84bf8362/spectraldatasheet_peerless_opm4_80cri_40k.pdf?DOC_Type=Spectral_Data_Sheet";
+    const spec =
+      "https://www.acuitybrands.com/api/products/getasset/peerless/366100/246d82d0/opm4.pdf?DOC_Type=SPEC_SHEET";
+    expect(isLikelySpecDocumentUrl(spectral)).toBe(false);
+    expect(isLikelySpecDocumentUrl(spec)).toBe(true);
+  });
 });
 
 describe("isManufacturerHtmlErrorPage", () => {
@@ -756,5 +859,10 @@ describe("productFamilyNameFromPageTitle", () => {
     expect(
       productFamilyNameFromPageTitle("OPM4 Pendant - Peerless Lighting", "Peerless")
     ).toBe("OPM4 Pendant");
+  });
+
+  it("rejects junk navigation and error page titles", () => {
+    expect(productFamilyNameFromPageTitle("Literature Library", "Gotham")).toBeNull();
+    expect(productFamilyNameFromPageTitle("Page Not Found", "Mark Architectural")).toBeNull();
   });
 });

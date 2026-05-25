@@ -18,6 +18,10 @@ import { cancelFixtureScheduleExtractionRun } from "@/lib/services/fixtureSchedu
 import { retryFixtureScheduleExtractionRun } from "@/lib/services/fixtureScheduleExtraction.service";
 import { scheduleFixtureScheduleProcessingAfterEnqueue } from "@/lib/services/fixtureScheduleExtractionTrigger.service";
 import {
+  isLeanFixturePipelineEnabled,
+  LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE,
+} from "@/lib/services/fixturePipelineMode.service";
+import {
   reprocessFixtureManufacturerEnrichment,
   runManufacturerReprocessPhase,
 } from "@/lib/services/fixtureScheduleManufacturerReprocess.service";
@@ -36,6 +40,7 @@ import {
   parseFixtureSchedulePreviewJson,
   type FixtureScheduleLineDraft,
   parseFixtureSchedulePipelineTrace,
+  type FixtureScheduleLeanSpecSearchProgress,
   type FixtureScheduleMfrEnrichProgress,
 } from "@/schemas/fixtureSchedule";
 import type {
@@ -226,6 +231,7 @@ export type ExtractionStatusResult =
       step: string | null;
       preview: ReturnType<typeof parseFixtureSchedulePreviewJson>;
       mfrEnrich: FixtureScheduleMfrEnrichProgress | null;
+      leanSpecSearch: FixtureScheduleLeanSpecSearchProgress | null;
       completedTraceSteps: string[];
       errorMessage: string | null;
       committed: boolean;
@@ -254,6 +260,7 @@ export async function getExtractionStatusAction(
       const trace = parseFixtureSchedulePipelineTrace(run.traceJson);
       return {
         mfrEnrich: trace.mfrEnrich,
+        leanSpecSearch: trace.leanSpecSearch,
         completedTraceSteps: trace.completedTraceSteps,
       };
     })(),
@@ -436,6 +443,9 @@ export async function reprocessManufacturerEnrichmentPhaseAction(
       error: parsed.error.issues.map((i) => i.message).join("; "),
     };
   }
+  if (isLeanFixturePipelineEnabled()) {
+    return { ok: false, error: LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE };
+  }
 
   const run = await getFixtureScheduleExtractionRunById(parsed.data.extractionRunId);
   if (!run) return { ok: false, error: "Extraction run not found." };
@@ -517,6 +527,9 @@ export async function reprocessManufacturerEnrichmentAction(
       ok: false,
       error: parsed.error.issues.map((i) => i.message).join("; "),
     };
+  }
+  if (isLeanFixturePipelineEnabled()) {
+    return { ok: false, error: LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE };
   }
 
   const run = await getFixtureScheduleExtractionRunById(parsed.data.extractionRunId);

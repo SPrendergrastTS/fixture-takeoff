@@ -9,7 +9,7 @@ import { absolutePathForStoredFile } from "@/lib/services/stored-file.service";
 let pdfWorkerConfigured = false;
 
 /** Next.js bundles pdfjs into `.next/server/chunks`; the default `./pdf.worker.mjs` path breaks. */
-function ensurePdfJsWorkerSrc(): void {
+export function ensurePdfJsWorkerSrc(): void {
   if (pdfWorkerConfigured) return;
   const workerPath = path.join(
     process.cwd(),
@@ -112,7 +112,7 @@ export async function inventoryPdfPages(storedPath: string): Promise<PdfPageInve
 
   const absolute = absolutePathForStoredFile(storedPath);
   const bytes = await readFile(absolute);
-  const data = new Uint8Array(bytes);
+  const data = toPdfUint8Array(bytes);
 
   const doc = await getDocument({
     data,
@@ -299,19 +299,25 @@ export function detectSchedulePageNumbers(
 /** True when heuristic page pick is ambiguous — optional LLM classification helps. */
 export const MAX_MANUFACTURER_SPEC_PDF_PAGES = 32;
 
+/** pdf.js rejects Node `Buffer` and may detach the underlying ArrayBuffer — always copy. */
+export function toPdfUint8Array(data: Uint8Array | Buffer): Uint8Array {
+  return Uint8Array.from(data);
+}
+
 /** Extract tabular text from a PDF byte buffer (manufacturer spec sheets). */
 export async function extractTextFromPdfBytes(
-  bytes: Uint8Array,
+  bytes: Uint8Array | Buffer,
   options?: { maxPages?: number }
 ): Promise<string> {
   ensurePdfJsWorkerSrc();
+  const data = toPdfUint8Array(bytes);
   const maxPages = Math.min(
     options?.maxPages ?? MAX_MANUFACTURER_SPEC_PDF_PAGES,
     MAX_MANUFACTURER_SPEC_PDF_PAGES
   );
 
   const doc = await getDocument({
-    data: bytes,
+    data,
     useSystemFonts: true,
     disableFontFace: true,
   }).promise;

@@ -56,8 +56,14 @@ export const BUILTIN_MANUFACTURER_SITE_PROFILES: readonly ManufacturerSiteProfil
   },
   {
     domain: "gothamlighting.com",
-    strategy: "search_first",
+    strategy: "acuity_headless",
     source: "builtin",
+  },
+  {
+    domain: "peerlesslighting.com",
+    strategy: "acuity_headless",
+    source: "builtin",
+    notes: "Peerless catalog lives on acuitybrands.com — headless search for spec PDF.",
   },
 ];
 

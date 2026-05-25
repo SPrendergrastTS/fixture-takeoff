@@ -4,6 +4,7 @@ import { ClerkProvider } from "@clerk/nextjs";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { isClerkEnabled } from "@/lib/auth/clerk-config";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -22,32 +23,42 @@ export const metadata: Metadata = {
     "Internal dashboard for parking garage portfolios: NOI, occupancy, markets, and vendor ops.",
 };
 
+function AppShell({ children }: { children: React.ReactNode }) {
+  return (
+    <html
+      lang="en"
+      className={`${geistSans.variable} ${geistMono.variable} h-full`}
+      suppressHydrationWarning
+    >
+      <body className="bg-background text-foreground min-h-full flex flex-col font-sans antialiased">
+        <ThemeProvider
+          attribute="class"
+          defaultTheme="system"
+          enableSystem
+          disableTransitionOnChange
+        >
+          <TooltipProvider>
+            {children}
+            <Toaster />
+          </TooltipProvider>
+        </ThemeProvider>
+      </body>
+    </html>
+  );
+}
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  if (!isClerkEnabled()) {
+    return <AppShell>{children}</AppShell>;
+  }
+
   return (
     <ClerkProvider>
-      <html
-        lang="en"
-        className={`${geistSans.variable} ${geistMono.variable} h-full`}
-        suppressHydrationWarning
-      >
-        <body className="bg-background text-foreground min-h-full flex flex-col font-sans antialiased">
-          <ThemeProvider
-            attribute="class"
-            defaultTheme="system"
-            enableSystem
-            disableTransitionOnChange
-          >
-            <TooltipProvider>
-              {children}
-              <Toaster />
-            </TooltipProvider>
-          </ThemeProvider>
-        </body>
-      </html>
+      <AppShell>{children}</AppShell>
     </ClerkProvider>
   );
 }

@@ -59,6 +59,12 @@ export const fixtureManufacturerEnrichmentSchema = z.object({
   modelMatchOnPage: z.boolean().optional(),
   /** Share of schedule order-code segments confirmed via spec ordering guide (0–1). */
   modelConfigurationCompleteness: z.number().min(0).max(1).optional(),
+  /** Schedule segments matched on the OEM spec ordering guide. */
+  confirmedConfigurationSegments: z.array(trimmed.max(40)).max(16).optional(),
+  /** Schedule segments not found on the OEM spec ordering guide — need human check. */
+  unconfirmedConfigurationSegments: z.array(trimmed.max(40)).max(16).optional(),
+  /** OEM spec ordering-guide column headers, in document order. */
+  orderingGuideColumns: z.array(trimmed.max(80)).max(20).optional(),
   /** Schedule model # at time of lookup (audit). */
   scheduleModel: trimmed.max(120).nullable().optional(),
   /** OEM-confirmed catalog / order code after decode or correction. */
@@ -110,6 +116,8 @@ export const openAiFixtureManufacturerSearchSchema = z.object({
   filledFields: fixtureManufacturerFilledFieldsSchema,
   notes: trimmed.max(500).nullable(),
   rejectionReason: trimmed.max(300).nullable(),
+  /** Additional OEM product pages to try when the primary URL is wrong or lacks a spec PDF. */
+  alternateProductPageUrls: z.array(trimmed.max(2048)).max(4).optional(),
 });
 
 export type OpenAiFixtureManufacturerSearch = z.infer<typeof openAiFixtureManufacturerSearchSchema>;

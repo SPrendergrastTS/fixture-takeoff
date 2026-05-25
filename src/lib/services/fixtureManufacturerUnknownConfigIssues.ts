@@ -6,6 +6,11 @@ import {
 const ORDERING_GUIDE_CONFIRM_RE =
   /^Spec sheet ordering guide — confirm:\s*(.+)$/i;
 
+export function orderingGuideTokenFromUnknownItem(item: string): string | null {
+  const confirm = ORDERING_GUIDE_CONFIRM_RE.exec(item.trim());
+  return confirm?.[1]?.trim() ?? null;
+}
+
 const STALE_GENERIC_REVIEW_RE =
   /^(OEM catalog not fully verified|Some order-code segments need confirmation|Agent read the spec sheet but could not fully decode)/i;
 
@@ -229,7 +234,9 @@ export function shouldFlagCatalogGapForReview(
   if (!t) return false;
   if (SCHEDULE_MODEL_PLACEHOLDER_RE.test(t)) return true;
   if (tier === "configurable") {
-    return false;
+    return scheduleModelConfigTokens(scheduleModel).some(
+      (seg) => seg.toUpperCase() === t.toUpperCase()
+    );
   }
   if (tier === "near") {
     return !scheduleModelConfigTokens(scheduleModel).some(

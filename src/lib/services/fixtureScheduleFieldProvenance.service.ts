@@ -7,6 +7,9 @@ import type { FixtureManufacturerEnrichment } from "@/schemas/fixtureManufacture
 import {
   extraFieldColumnDisplayLabel,
   FIXTURE_SCHEDULE_FIELD_LABELS,
+  canonicalExtraFieldKey,
+  consolidateExtraFieldsRecord,
+  normalizeExtraFieldHeader,
 } from "@/schemas/fixtureScheduleColumns";
 import {
   scheduleModelNumber,
@@ -129,7 +132,8 @@ export function scheduleFieldDisplay(
       return { value: schedule, fromOem: isOemFilledField(row, "productName") };
     }
     const oem = row.manufacturerEnrichment?.filledFields?.productName?.trim() ?? "";
-    return { value: oem, fromOem: Boolean(oem) };
+    const proven = oemFieldsProven(row.manufacturerEnrichment);
+    return { value: oem, fromOem: Boolean(oem) && proven };
   }
 
   if (key === "model") {
@@ -146,9 +150,10 @@ export function scheduleFieldDisplay(
     row.manufacturerEnrichment?.filledFields?.[
       key as ScheduleGapFieldKey | "description"
     ]?.trim() ?? "";
+  const proven = oemFieldsProven(row.manufacturerEnrichment);
   return {
     value: oem,
-    fromOem: Boolean(oem) && isOemFilledField(row, key),
+    fromOem: Boolean(oem) && proven && isOemFilledField(row, key),
   };
 }
 
@@ -168,6 +173,21 @@ export const OEM_REVIEW_FIELD_CLASS = "italic text-sky-700 dark:text-sky-300";
 
 export const OEM_REVIEW_FIELD_TITLE =
   "Filled from manufacturer website — not from the schedule PDF";
+
+export const OEM_UNVERIFIED_FIELD_TITLE =
+  "From OEM web search — not yet confirmed against a downloaded spec sheet";
+
+/** True when OEM field values were read from a saved spec PDF or proof capture. */
+export function oemFieldsProven(enrichment: FixtureManufacturerEnrichment | null | undefined): boolean {
+  if (!enrichment) return false;
+  if (enrichment.status === "verified" || enrichment.status === "incomplete") return true;
+  return Boolean(
+    enrichment.specSheetUrl?.trim() ||
+      enrichment.proofPageStoredFileId ||
+      enrichment.proofGuideImageStoredFileIds?.length ||
+      enrichment.proofPageUrl?.trim()
+  );
+}
 
 export type FixtureDialogDataEntry = {
   key: string;
@@ -189,6 +209,45 @@ const FIXTURE_DIALOG_FIELD_KEYS = [
   ...SCHEDULE_GAP_FIELD_KEYS.filter((key) => key !== "description"),
   "distribution",
 ] as const;
+
+function fixtureDialogEntryDedupeId(entry: FixtureDialogDataEntry): string {
+  if (!entry.key.startsWith("extra:")) {
+    return normalizeExtraFieldHeader(entry.key);
+  }
+  const rawKey = entry.key.slice("extra:".length);
+  return normalizeExtraFieldHeader(canonicalExtraFieldKey(rawKey));
+}
+
+/** Drop duplicate rows (synonymous extra keys, repeated OEM fills, same label + value). */
+function dedupeFixtureDialogEntries(entries: FixtureDialogDataEntry[]): FixtureDialogDataEntry[] {
+  const seenIds = new Set<string>();
+  const seenLabelValues = new Set<string>();
+  const out: FixtureDialogDataEntry[] = [];
+
+  for (const entry of entries) {
+    const id = fixtureDialogEntryDedupeId(entry);
+    const labelValue = `${entry.label.trim().toLowerCase()}|${entry.value.trim().toLowerCase()}`;
+    if (seenIds.has(id) || seenLabelValues.has(labelValue)) continue;
+    seenIds.add(id);
+    seenLabelValues.add(labelValue);
+    out.push(entry);
+  }
+
+  return out;
+}
+
+function findExtraFieldSourceKey(
+  row: FixtureScheduleLineDraft,
+  enrichment: FixtureManufacturerEnrichment | null | undefined,
+  canonicalKey: string
+): string {
+  for (const source of [row.extraFields, enrichment?.filledExtraFields]) {
+    for (const key of Object.keys(source ?? {})) {
+      if (canonicalExtraFieldKey(key) === canonicalKey) return key;
+    }
+  }
+  return canonicalKey;
+}
 
 function catalogNumberDisplay(
   row: FixtureScheduleLineDraft,
@@ -286,16 +345,39 @@ export function fixtureDialogDataEntries(
     ...Object.keys(enrichment?.filledExtraFields ?? {}),
   ]);
 
-  for (const key of [...extraKeys].sort((a, b) => a.localeCompare(b))) {
-    const display = extraFieldDisplay(row, key);
-    if (!display.value) continue;
-    entries.push({
-      key: `extra:${key}`,
-      label: extraFieldColumnDisplayLabel(key),
-      value: display.value,
-      fromOem: display.fromOem,
-    });
+  const mergedExtra = consolidateExtraFieldsRecord({
+    ...(row.extraFields ?? {}),
+    ...(enrichment?.filledExtraFields ?? {}),
+  });
+
+  if (mergedExtra) {
+    for (const canonicalKey of Object.keys(mergedExtra).sort((a, b) => a.localeCompare(b))) {
+      const value = mergedExtra[canonicalKey]?.trim() ?? "";
+      if (!value) continue;
+
+      const sourceKey = findExtraFieldSourceKey(row, enrichment, canonicalKey);
+      const display = extraFieldDisplay(row, sourceKey);
+      const resolvedValue = display.value.trim() || value;
+
+      entries.push({
+        key: `extra:${canonicalKey}`,
+        label: extraFieldColumnDisplayLabel(sourceKey),
+        value: resolvedValue,
+        fromOem: display.fromOem,
+      });
+    }
+  } else {
+    for (const key of [...extraKeys].sort((a, b) => a.localeCompare(b))) {
+      const display = extraFieldDisplay(row, key);
+      if (!display.value) continue;
+      entries.push({
+        key: `extra:${key}`,
+        label: extraFieldColumnDisplayLabel(key),
+        value: display.value,
+        fromOem: display.fromOem,
+      });
+    }
   }
 
-  return entries;
+  return dedupeFixtureDialogEntries(entries);
 }

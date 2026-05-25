@@ -16,15 +16,17 @@ const GOLDEN_ROUTING: Array<{
   domain: string;
   expectedStrategy: keyof typeof STRATEGY_ACTION_PRIORITIES;
 }> = [
+  { name: "Peerless", manufacturer: "Peerless Lighting", domain: "peerlesslighting.com", expectedStrategy: "acuity_headless" },
   { name: "Acuity", manufacturer: "Lithonia", domain: "lithonia.com", expectedStrategy: "acuity_headless" },
   { name: "WE-EF", manufacturer: "WE-EF", domain: "we-ef.com", expectedStrategy: "headless_browse" },
   { name: "Generic", manufacturer: "Unknown Brand", domain: "example-lighting.com", expectedStrategy: "search_first" },
 ];
 
-function site(domain: string): OfficialManufacturerSite {
+function site(domain: string, allowedDomains?: string[]): OfficialManufacturerSite {
   return {
+    manufacturer: "Test",
     officialDomain: domain,
-    allowedDomains: [domain],
+    allowedDomains: allowedDomains ?? [domain],
     confidence: 0.9,
     notes: null,
   };
@@ -40,6 +42,15 @@ describe("procurement agent eval harness", () => {
       expect(profile.strategy, row.name).toBe(row.expectedStrategy);
       expect(STRATEGY_ACTION_PRIORITIES[profile.strategy].length).toBeGreaterThan(0);
     }
+  });
+
+  it("routes Peerless via acuitybrands allowed domain even when official domain is peerlesslighting.com", async () => {
+    const profile = await resolveManufacturerSiteProfile({
+      site: site("peerlesslighting.com", ["peerlesslighting.com", "acuitybrands.com"]),
+      manufacturerDisplayName: "Peerless Lighting",
+    });
+    expect(profile.strategy).toBe("acuity_headless");
+    expect(STRATEGY_ACTION_PRIORITIES[profile.strategy][0]).toBe("acuity_headless_search");
   });
 
   it("summarizes metrics by domain after recorded attempts", async () => {

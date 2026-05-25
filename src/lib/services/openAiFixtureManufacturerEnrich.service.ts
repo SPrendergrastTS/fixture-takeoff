@@ -1,11 +1,12 @@
 import { getOpenAiApiKey } from "@/lib/env";
-import { deterministicManufacturerProductSearch } from "@/lib/services/fixtureManufacturerDeterministicSearch.service";
+import { deterministicManufacturerProductSearch, rankManufacturerProductUrlCandidates } from "@/lib/services/fixtureManufacturerDeterministicSearch.service";
 import { buildScheduleRowKnowledgeBlock } from "@/lib/services/fixtureManufacturerModelResolution.service";
 import {
   allowedDomainsForBrand,
   coerceManufacturerSearchDocumentUrls,
   deriveOfficialDomainFromSearchUrls,
   discoverSpecSheetPdfUrlFromHtml,
+  fetchDocumentWithCap,
   fetchHtmlWithCap,
   hostnameFromUrl,
   isAllowedManufacturerHost,
@@ -14,8 +15,11 @@ import {
   isResellerHostname,
   lookupKnownManufacturerDomain,
   manufacturerDomainGuess,
-  modelSearchTokens,
+  normalizeManufacturerCatalogUrl,
+  oemProductUrlPlausible,
   oemSiteSearchQueries,
+  productNameSearchQueries,
+  catalogSearchQueryVariants,
   registrableDomain,
   safeHttpsUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
@@ -104,6 +108,7 @@ function manufacturerSearchJsonSchema(): Record<string, unknown> {
       "filledFields",
       "notes",
       "rejectionReason",
+      "alternateProductPageUrls",
     ],
     properties: {
       officialManufacturerDomain: ns,
@@ -115,6 +120,11 @@ function manufacturerSearchJsonSchema(): Record<string, unknown> {
       filledFields: fieldObj,
       notes: ns,
       rejectionReason: ns,
+      alternateProductPageUrls: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: 4,
+      },
     },
   };
 }
@@ -355,12 +365,12 @@ export async function searchFixtureOnManufacturerSiteWithRetry(
     candidate: OpenAiFixtureManufacturerSearch | null
   ): Promise<OpenAiFixtureManufacturerSearch | null> => {
     if (!candidate) return null;
-    const merged = await ensureManufacturerSearchHasSpecSheet(
+    let merged = await ensureManufacturerSearchHasSpecSheet(
       mergeSearchWithOfficialSite(candidate, site),
       site
     );
-    const primary = pickPrimaryDocumentUrl(merged);
-    if (primary && urlOnAllowedDomains(primary, site.allowedDomains)) {
+    merged = (await expandSearchWithCandidatePages(merged, line, site)) ?? merged;
+    if (hasManufacturerSpecSheetUrl(merged)) {
       return merged;
     }
     return merged;
@@ -378,16 +388,12 @@ export async function searchFixtureOnManufacturerSiteWithRetry(
         organizationId,
         query !== model
           ? {
-              searchHint: `Site search with "${query}" — OEM search boxes often match family codes before full order strings. Find the product page and spec sheet PDF on site:${site.officialDomain}.`,
+              searchHint: `Site search with "${query}" — try OEM site search boxes with spaces/dashes stripped, family prefix, and product name. Find the product page and spec sheet PDF on site:${site.officialDomain}.`,
             }
           : undefined
       )
     );
-    if (
-      candidate &&
-      pickPrimaryDocumentUrl(candidate) &&
-      urlOnAllowedDomains(pickPrimaryDocumentUrl(candidate), site.allowedDomains)
-    ) {
+    if (candidate && hasManufacturerSpecSheetUrl(candidate)) {
       return candidate;
     }
     if (candidate && (!best || (candidate.confidence ?? 0) > (best.confidence ?? 0))) {
@@ -396,20 +402,16 @@ export async function searchFixtureOnManufacturerSiteWithRetry(
   }
 
   if (productName) {
-    for (const token of modelSearchTokens(productName).slice(0, 4)) {
-      if (oemSiteSearchQueries(model, productName).some((q) => q.toUpperCase() === token.toUpperCase())) {
+    for (const query of productNameSearchQueries(productName)) {
+      if (oemSiteSearchQueries(model, productName).some((q) => q.toUpperCase() === query.toUpperCase())) {
         continue;
       }
       const retry = await consider(
         await searchFixtureOnManufacturerSite(line, site, brandAnchor, organizationId, {
-          searchHint: `Search the OEM site for product family "${token}" AND order code "${model || line.tag}". Use site:${site.officialDomain} queries combining both when possible.`,
+          searchHint: `Search site:${site.officialDomain} for product family "${query}". Combine with catalog/model "${model || line.tag}" using compact forms (no spaces/dashes) when the site search fails on the full order string.`,
         })
       );
-      if (
-        retry &&
-        pickPrimaryDocumentUrl(retry) &&
-        urlOnAllowedDomains(pickPrimaryDocumentUrl(retry), site.allowedDomains)
-      ) {
+      if (retry && hasManufacturerSpecSheetUrl(retry)) {
         return retry;
       }
       if (retry && (!best || (retry.confidence ?? 0) > (best.confidence ?? 0))) {
@@ -418,14 +420,18 @@ export async function searchFixtureOnManufacturerSiteWithRetry(
     }
   }
 
-  if (!best || !pickPrimaryDocumentUrl(best)) {
+  if (!best || !hasManufacturerSpecSheetUrl(best)) {
     const ruleBased = await consider(await deterministicManufacturerProductSearch(line, site));
-    if (ruleBased && pickPrimaryDocumentUrl(ruleBased)) {
+    if (ruleBased && hasManufacturerSpecSheetUrl(ruleBased)) {
       return ruleBased;
     }
     if (ruleBased && (!best || (ruleBased.confidence ?? 0) > (best.confidence ?? 0))) {
       best = ruleBased;
     }
+  }
+
+  if (best && !hasManufacturerSpecSheetUrl(best)) {
+    best = (await expandSearchWithRankedCandidates(best, line, site)) ?? best;
   }
 
   return best;
@@ -453,13 +459,29 @@ export async function searchFixtureOnManufacturerSite(
   const domainHint = site?.officialDomain ?? manufacturerDomainGuess(manufacturer);
 
   const memoryBlock = await getFixtureManufacturerRulesPromptBlock(organizationId);
+  const modelQueryHints =
+    model && site
+      ? catalogSearchQueryVariants(model)
+          .slice(0, 5)
+          .map((q) => `"${q}"`)
+          .join(", ")
+      : "";
   const searchQueryHint =
     site && productName && model
-      ? `Run web_search with BOTH product name and order code, e.g. site:${site.officialDomain} "${productName}" "${model}".`
+      ? [
+          `Run web_search on site:${site.officialDomain} using the product name AND catalog/model in multiple formats.`,
+          `Try "${productName}" with "${model}", then compact variants (${modelQueryHints || `"${model}"`}) with spaces/dashes removed, family prefix only, and product name alone.`,
+        ].join(" ")
       : site && productName
-        ? `Run web_search for product name, e.g. site:${site.officialDomain} "${productName}".`
+        ? [
+            `Run web_search for product name on site:${site.officialDomain}.`,
+            `Try "${productName}" and shorter phrases (${productNameSearchQueries(productName).slice(0, 3).map((q) => `"${q}"`).join(", ")}).`,
+          ].join(" ")
         : site && model
-          ? `Run web_search for order code, e.g. site:${site.officialDomain} "${model}".`
+          ? [
+              `Run web_search for catalog/model on site:${site.officialDomain}.`,
+              `Try "${model}" plus compact variants: ${modelQueryHints || `"${model}"`} (strip spaces and dashes; try first segment / family code).`,
+            ].join(" ")
           : "";
   const missingProductNameHint =
     !productName && model
@@ -497,12 +519,13 @@ export async function searchFixtureOnManufacturerSite(
     "Schedule PDF model strings may be wrong, outdated, or discontinued — never invent specs from a similar family product.",
     "Most manufacturers publish spec sheet PDFs with an ordering guide / catalog-number configuration table explaining each segment and valid options. Decode the schedule model using that guide.",
     "Rarely, configuration tables appear on the product HTML page instead of a PDF — only then use the product page as the primary source.",
-    "When a spec sheet PDF is available, prefer it as specSheetUrl and use its ordering guide to interpret the schedule model.",
+    "When the first product page lacks a spec PDF, check Downloads / Resources / Literature on that page (usually 1–2 clicks deep). Return alternateProductPageUrls for other plausible product pages from search results.",
     "On WE-EF (we-ef.com) product pages, look for the Family Spec Sheet download — often hosted on api.we-ef.com (v3/public/luminaires/.../pdf/... or /api/v2/luminaire/{id}/pdf), not only on the product HTML URL.",
     "Return JSON with:",
     "- officialManufacturerDomain: registrable domain you verified (e.g. peerlesslighting.com)",
     "- productPageUrl: https URL to the product detail page on that domain — MUST load a real product page (not 404)",
     "- specSheetUrl: https URL to PDF spec/cut sheet on that domain when available, else null — MUST be reachable",
+    "- alternateProductPageUrls: up to 4 other likely OEM product page URLs when unsure which page is correct (wrong first guess is common). Do NOT crawl the whole site — only list pages you found via site search or product index.",
     "- productImageUrl: direct https URL to a product hero PHOTO (not a logo, icon, or PDF thumbnail). Required when productPageUrl is set.",
     "- confidence: 0-1 (only >= 0.85 when the exact schedule catalog appears on the OEM spec or product page)",
     "- modelMatchOnPage: true when the exact configured catalog/order code appears on the OEM document, OR when an official /configure page validates the schedule's option-code segments (excluding XXX placeholders)",
@@ -619,7 +642,9 @@ export async function searchFixtureOnManufacturerSite(
   try {
     const parsed = openAiFixtureManufacturerSearchSchema.safeParse(JSON.parse(text));
     if (!parsed.success) return null;
-    return mergeSearchWithOfficialSite(parsed.data, site);
+    const merged = mergeSearchWithOfficialSite(parsed.data, site);
+    if (!site) return merged;
+    return (await expandSearchWithCandidatePages(merged, line, site)) ?? merged;
   } catch {
     return null;
   }
@@ -633,6 +658,166 @@ export function pickPrimaryDocumentUrl(
     safeHttpsUrl(search.specSheetUrl) ??
     safeHttpsUrl(search.productPageUrl)
   );
+}
+
+export function hasManufacturerSpecSheetUrl(
+  search: OpenAiFixtureManufacturerSearch | null | undefined
+): boolean {
+  return Boolean(safeHttpsUrl(search?.specSheetUrl));
+}
+
+function collectCandidateProductPageUrls(
+  search: OpenAiFixtureManufacturerSearch | null | undefined
+): string[] {
+  if (!search) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | null | undefined) => {
+    const url = safeHttpsUrl(raw);
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    out.push(url);
+  };
+  add(search.productPageUrl);
+  for (const url of search.alternateProductPageUrls ?? []) add(url);
+  return out;
+}
+
+/** Probe a small set of OEM product pages for a reachable spec PDF — no site-wide crawl. */
+export async function probeProductPagesForSpecSheet(
+  line: Pick<
+    FixtureScheduleLineDraft,
+    "tag" | "manufacturer" | "model" | "catalogNumber" | "productName"
+  >,
+  site: OfficialManufacturerSite,
+  candidateUrls: readonly string[],
+  limit = 5
+): Promise<OpenAiFixtureManufacturerSearch | null> {
+  const model = scheduleModelNumber(line) ?? "";
+  const productName = scheduleProductName(line);
+  const urlContext = { productName, scheduleModel: model };
+  let bestProductPage: string | null = null;
+
+  for (const raw of candidateUrls.slice(0, limit)) {
+    const normalized = normalizeManufacturerCatalogUrl(raw) ?? safeHttpsUrl(raw);
+    if (!normalized) continue;
+    if (!oemProductUrlPlausible(normalized, urlContext)) continue;
+
+    if (normalized.toLowerCase().includes(".pdf")) {
+      const fetched = await fetchDocumentWithCap(normalized);
+      if (fetched.kind === "pdf") {
+        const finalUrl = normalizeManufacturerCatalogUrl(fetched.finalUrl || normalized) ?? normalized;
+        return openAiFixtureManufacturerSearchSchema.parse({
+          officialManufacturerDomain: site.officialDomain,
+          productPageUrl: finalUrl,
+          specSheetUrl: finalUrl,
+          productImageUrl: null,
+          confidence: 0.72,
+          modelMatchOnPage: false,
+          filledFields: {},
+          notes: "Direct PDF candidate probe.",
+          rejectionReason: null,
+        });
+      }
+      continue;
+    }
+
+    try {
+      const { html, finalUrl } = await fetchHtmlWithCap(normalized);
+      if (html.length < 400 || /\b404\b|not found/i.test(html.slice(0, 2000))) continue;
+      const pageUrl = normalizeManufacturerCatalogUrl(finalUrl) ?? finalUrl;
+      const spec = discoverSpecSheetPdfUrlFromHtml(html, pageUrl, site.allowedDomains);
+      if (spec) {
+        return openAiFixtureManufacturerSearchSchema.parse({
+          officialManufacturerDomain: site.officialDomain,
+          productPageUrl: pageUrl,
+          specSheetUrl: spec,
+          productImageUrl: null,
+          confidence: 0.74,
+          modelMatchOnPage: false,
+          filledFields: {},
+          notes: "Spec PDF found on alternate OEM product page.",
+          rejectionReason: null,
+        });
+      }
+      if (!bestProductPage) bestProductPage = pageUrl;
+    } catch {
+      continue;
+    }
+  }
+
+  if (!bestProductPage) return null;
+  return openAiFixtureManufacturerSearchSchema.parse({
+    officialManufacturerDomain: site.officialDomain,
+    productPageUrl: bestProductPage,
+    specSheetUrl: null,
+    productImageUrl: null,
+    confidence: 0.55,
+    modelMatchOnPage: false,
+    filledFields: {},
+    notes: "Product page candidate without spec PDF yet.",
+    rejectionReason: null,
+  });
+}
+
+async function expandSearchWithCandidatePages(
+  search: OpenAiFixtureManufacturerSearch | null,
+  line: Pick<
+    FixtureScheduleLineDraft,
+    ScheduleGapFieldKey | "tag" | "manufacturer" | "model" | "catalogNumber" | "productName"
+  >,
+  site: OfficialManufacturerSite
+): Promise<OpenAiFixtureManufacturerSearch | null> {
+  if (!search || hasManufacturerSpecSheetUrl(search)) return search;
+
+  const candidates = collectCandidateProductPageUrls(search);
+  if (candidates.length === 0) return search;
+
+  const probed = await probeProductPagesForSpecSheet(line, site, candidates, 4);
+  if (probed && hasManufacturerSpecSheetUrl(probed)) {
+    return mergeSearchWithOfficialSite(
+      {
+        ...search,
+        productPageUrl: probed.productPageUrl ?? search.productPageUrl,
+        specSheetUrl: probed.specSheetUrl,
+        confidence: Math.max(search.confidence ?? 0, probed.confidence ?? 0),
+        notes: [search.notes, probed.notes].filter(Boolean).join(" "),
+      },
+      site
+    );
+  }
+  return search;
+}
+
+async function expandSearchWithRankedCandidates(
+  search: OpenAiFixtureManufacturerSearch | null,
+  line: Pick<
+    FixtureScheduleLineDraft,
+    ScheduleGapFieldKey | "tag" | "manufacturer" | "model" | "catalogNumber" | "productName" | "description" | "scheduleDescription"
+  >,
+  site: OfficialManufacturerSite
+): Promise<OpenAiFixtureManufacturerSearch | null> {
+  if (search && hasManufacturerSpecSheetUrl(search)) return search;
+
+  const ranked = await rankManufacturerProductUrlCandidates(line, site);
+  const skip = new Set(collectCandidateProductPageUrls(search));
+  const fresh = ranked.filter((url) => !skip.has(url));
+  if (fresh.length === 0) return search;
+
+  const probed = await probeProductPagesForSpecSheet(line, site, fresh, 5);
+  if (!probed) return search;
+  if (hasManufacturerSpecSheetUrl(probed)) return mergeSearchWithOfficialSite(probed, site);
+  if (!search) return mergeSearchWithOfficialSite(probed, site);
+  return pickBestSearchResult(search, probed);
+}
+
+function pickBestSearchResult(
+  current: OpenAiFixtureManufacturerSearch,
+  next: OpenAiFixtureManufacturerSearch
+): OpenAiFixtureManufacturerSearch {
+  if (hasManufacturerSpecSheetUrl(next) && !hasManufacturerSpecSheetUrl(current)) return next;
+  if ((next.confidence ?? 0) > (current.confidence ?? 0)) return next;
+  return current;
 }
 
 const GAP_FIELD_LABELS: Record<ScheduleGapFieldKey, string> = {

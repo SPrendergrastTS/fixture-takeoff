@@ -14,6 +14,8 @@ import {
 } from "@/lib/repos/fixture-schedule-extraction-run.repo";
 import { findStoredFileById } from "@/lib/repos/stored-file.repo";
 import { scheduleFixtureScheduleProcessingAfterEnqueue } from "@/lib/services/fixtureScheduleExtractionTrigger.service";
+import { isLeanFixturePipelineEnabled } from "@/lib/services/fixturePipelineMode.service";
+import { runLeanFixturePipeline } from "@/lib/services/leanFixturePipeline.service";
 import { runFixtureScheduleAgent } from "@/lib/services/fixtureScheduleAgent/orchestrator";
 
 export {
@@ -70,6 +72,11 @@ export async function processFixtureScheduleExtractionRun(runId: string): Promis
       errorCode: "missing_stored_file",
       errorMessage: "Stored PDF file not found for this extraction run.",
     });
+    return;
+  }
+
+  if (isLeanFixturePipelineEnabled()) {
+    await runLeanFixturePipeline(runId);
     return;
   }
 

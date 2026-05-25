@@ -2,10 +2,13 @@ import { describe, it, expect } from "vitest";
 
 import { parseMergedCardRangeSegments } from "@/lib/services/fixtureScheduleTableParse.service";
 import {
+  FIXTURE_SCHEDULE_DRAFT_PREVIEW_WARNING,
   filterFixtureScheduleIssueWarnings,
   filterLightingFixtureLines,
   buildExtractionThinkingSteps,
   formatExtractionStepLabel,
+  isExtractionThinkingComplete,
+  isFixtureScheduleDraftPreview,
   mergePreviewLinesPreservingEdits,
   normalizeFixtureScheduleLines,
   parseMfrEnrichInitStep,
@@ -182,6 +185,22 @@ describe("filterFixtureScheduleIssueWarnings", () => {
       "AI takeoff requires OPENAI_API_KEY. Configure the key and retry extraction.",
     ]);
   });
+
+  it("dedupes identical warnings", () => {
+    const msg = "OEM confirmed rate 41% on 44 eligible row(s) < 85%.";
+    const out = filterFixtureScheduleIssueWarnings([msg, msg, msg]);
+    expect(out).toEqual([msg]);
+  });
+
+  it("drops informational enrichment success notes", () => {
+    const out = filterFixtureScheduleIssueWarnings([
+      "Cross-fixture rescue upgraded 1 fixture(s) for GOTHAM LIGHTING.",
+      "Resolved official websites for 8 of 8 manufacturer brand(s).",
+      "Filled 81 empty spec field(s) from manufacturer pages (schedule values were not overwritten).",
+      "OEM confirmed rate 41% on 44 eligible row(s) < 85%.",
+    ]);
+    expect(out).toEqual(["OEM confirmed rate 41% on 44 eligible row(s) < 85%."]);
+  });
 });
 
 describe("buildExtractionThinkingSteps (7-phase agent)", () => {
@@ -200,6 +219,80 @@ describe("buildExtractionThinkingSteps (7-phase agent)", () => {
     const interpret = read?.children?.find((c) => c.id === "read:interpret_zone");
     expect(interpret?.state).toBe("active");
     expect(interpret?.detail).toContain("L4A");
+  });
+
+  it("omits redundant detail lines on evaluate sub-steps", () => {
+    const steps = buildExtractionThinkingSteps("evaluate:finalize", "running", [
+      "discover",
+      "survey",
+      "read",
+      "synthesize",
+      "enrich",
+      "reconcile",
+    ]);
+    const evaluate = steps.find((s) => s.id === "evaluate");
+    expect(evaluate?.detail).toBeUndefined();
+    const finalize = evaluate?.children?.find((c) => c.id === "evaluate:finalize");
+    expect(finalize?.state).toBe("active");
+    expect(finalize?.detail).toBeUndefined();
+  });
+});
+
+describe("fixture schedule draft preview", () => {
+  it("detects draft preview warning", () => {
+    expect(
+      isFixtureScheduleDraftPreview([FIXTURE_SCHEDULE_DRAFT_PREVIEW_WARNING, "Other note"])
+    ).toBe(true);
+    expect(filterFixtureScheduleIssueWarnings([FIXTURE_SCHEDULE_DRAFT_PREVIEW_WARNING])).toEqual(
+      []
+    );
+  });
+});
+
+describe("isExtractionThinkingComplete", () => {
+  it("is false while evaluate micro-steps are still running", () => {
+    const running = buildExtractionThinkingSteps("evaluate:finalize", "running", [
+      "discover",
+      "survey",
+      "read",
+      "synthesize",
+      "enrich",
+      "reconcile",
+      "evaluate",
+    ]);
+    expect(isExtractionThinkingComplete(running, "running")).toBe(false);
+    expect(running.find((s) => s.id === "evaluate")?.state).toBe("active");
+  });
+
+  it("is true when status succeeded even if step tree lags", () => {
+    const running = buildExtractionThinkingSteps("evaluate:finalize", "running", [
+      "discover",
+      "survey",
+      "read",
+      "synthesize",
+      "enrich",
+      "reconcile",
+    ]);
+    expect(isExtractionThinkingComplete(running, "succeeded")).toBe(true);
+  });
+
+  it("is true only when every pipeline phase is marked done", () => {
+    const done = buildExtractionThinkingSteps("done:ready", "running", [
+      "discover",
+      "survey",
+      "read",
+      "synthesize",
+      "enrich",
+      "reconcile",
+      "evaluate",
+    ]);
+    expect(isExtractionThinkingComplete(done, "running")).toBe(true);
+
+    const inProgress = buildExtractionThinkingSteps("read:interpret_zone:L1:1:10", "running", [
+      "discover",
+      "survey",
+    ]);
+    expect(isExtractionThinkingComplete(inProgress, "running")).toBe(false);
   });
 });
 

@@ -22,6 +22,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { isClerkEnabled } from "@/lib/auth/clerk-config"
 import { EllipsisVerticalIcon, LogInIcon, LogOutIcon, UserPlusIcon } from "lucide-react"
 
 function initialsFromName(name: string) {
@@ -31,12 +32,27 @@ function initialsFromName(name: string) {
   return `${parts[0]![0] ?? ""}${parts[parts.length - 1]![0] ?? ""}`.toUpperCase()
 }
 
-/**
- * Sidebar footer that mirrors the current Clerk session. When Clerk runs in keyless dev
- * mode (no env keys) the visitor is anonymous until they sign in via this dropdown — the
- * sign-in/sign-up entries route to Clerk's hosted dev instance.
- */
-export function NavUser() {
+function NavUserLocalDev() {
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <SidebarMenuButton size="lg">
+          <Avatar className="size-8 rounded-lg">
+            <AvatarFallback className="rounded-lg">LD</AvatarFallback>
+          </Avatar>
+          <div className="grid flex-1 text-left text-sm leading-tight">
+            <span className="truncate font-medium">Local dev</span>
+            <span className="truncate text-xs text-foreground/70">
+              Auth disabled
+            </span>
+          </div>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  )
+}
+
+function NavUserClerk() {
   const { isMobile } = useSidebar()
   const { user, isLoaded, isSignedIn } = useUser()
 
@@ -162,4 +178,11 @@ export function NavUser() {
       </SidebarMenuItem>
     </SidebarMenu>
   )
+}
+
+export function NavUser() {
+  if (!isClerkEnabled()) {
+    return <NavUserLocalDev />
+  }
+  return <NavUserClerk />
 }

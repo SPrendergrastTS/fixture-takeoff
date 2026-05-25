@@ -13,6 +13,7 @@ import {
 } from "@/lib/services/fixtureManufacturerUrlTemplate.service";
 import { bestSitemapMatch } from "@/lib/services/fixtureManufacturerBrandSitemap.service";
 import {
+  hasManufacturerSpecSheetUrl,
   pickPrimaryDocumentUrl,
   ensureManufacturerSearchHasSpecSheet,
   searchFixtureOnManufacturerSite,
@@ -20,6 +21,7 @@ import {
   type BrandSearchAnchor,
 } from "@/lib/services/openAiFixtureManufacturerEnrich.service";
 import {
+  productNameSearchQueries,
   safeHttpsUrl,
   scheduleModelHasPlaceholder,
 } from "@/lib/services/fixtureManufacturerWeb.service";
@@ -45,6 +47,8 @@ export function pickBestSearch(
 ): OpenAiFixtureManufacturerSearch | null {
   if (!next) return current;
   if (!current) return next;
+  if (hasManufacturerSpecSheetUrl(next) && !hasManufacturerSpecSheetUrl(current)) return next;
+  if (hasManufacturerSpecSheetUrl(current) && !hasManufacturerSpecSheetUrl(next)) return current;
   const curPrimary = pickPrimaryDocumentUrl(current);
   const nextPrimary = pickPrimaryDocumentUrl(next);
   if (nextPrimary && !curPrimary) return next;
@@ -125,7 +129,7 @@ export async function runProcurementNavigateAction(input: {
       return pickBestSearch(search, det);
     }
     case "product_name_search": {
-      if (pickPrimaryDocumentUrl(search)) return search;
+      if (hasManufacturerSpecSheetUrl(search)) return search;
       const productName = scheduleProductName(line);
       if (!productName) return search;
       const nameLine: FixtureScheduleLineDraft = {
@@ -134,19 +138,24 @@ export async function runProcurementNavigateAction(input: {
           ? undefined
           : line.model,
       };
-      const byName = await searchFixtureOnManufacturerSite(
-        nameLine,
-        site,
-        input.brandAnchor,
-        input.organizationId,
-        {
-          searchHint: `Find official product page for "${productName}" on site:${site.officialDomain}.`,
-        }
-      );
-      return pickBestSearch(search, byName);
+      let best = search;
+      for (const query of productNameSearchQueries(productName)) {
+        const byName = await searchFixtureOnManufacturerSite(
+          nameLine,
+          site,
+          input.brandAnchor,
+          input.organizationId,
+          {
+            searchHint: `Find official product page and spec sheet PDF for "${query}" on site:${site.officialDomain}. Try site search, product index, and downloadable cut sheets.`,
+          }
+        );
+        best = pickBestSearch(best, byName);
+        if (hasManufacturerSpecSheetUrl(best)) return best;
+      }
+      return best;
     }
     case "brand_anchor_retry": {
-      if (pickPrimaryDocumentUrl(search) || !input.brandAnchor) return search;
+      if (hasManufacturerSpecSheetUrl(search) || !input.brandAnchor) return search;
       const retry = await searchFixtureOnManufacturerSiteWithRetry(
         line,
         site,

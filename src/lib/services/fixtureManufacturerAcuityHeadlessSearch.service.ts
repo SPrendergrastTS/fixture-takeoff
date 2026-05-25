@@ -21,6 +21,7 @@ import {
   normalizeManufacturerKey,
   oemProductUrlPlausible,
   oemSiteSearchQueries,
+  scheduleFamilyUrlMatchTokens,
   safeHttpsUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import type { OfficialManufacturerSite, OpenAiFixtureManufacturerSearch } from "@/schemas/fixtureManufacturerEnrichment";
@@ -218,7 +219,7 @@ export async function browseAcuityForFixture(input: {
       productPageUrl: null,
       specSheetUrl: null,
       productName: null,
-      reason: "HEADLESS_RESCUE_ENABLED env var is not set to '1'.",
+      reason: "Headless browse disabled (set HEADLESS_RESCUE_ENABLED=0 to disable on Node).",
     };
   }
 
@@ -374,7 +375,9 @@ export async function acuityHeadlessSearchFromLine(input: {
     confidence: browse.specSheetUrl ? 0.9 : 0.75,
     modelMatchOnPage: Boolean(
       model &&
-        browse.productPageUrl.toLowerCase().includes(modelFamilyFromSchedule(model)?.toLowerCase() ?? "")
+        scheduleFamilyUrlMatchTokens(model).some((t) =>
+          browse.productPageUrl!.toLowerCase().includes(t)
+        )
     ),
     filledFields: {
       productName: browse.productName,

@@ -24,6 +24,7 @@ export function shouldPersistOemUrls(input: {
   proofGuideImageStoredFileIds?: readonly string[] | null;
   modelMatchOnPage?: boolean;
   status?: string;
+  modelConfigurationCompleteness?: number | null;
 }): boolean {
   if (isUserProvidedManufacturerEnrichment(input.notes)) return true;
   if (isHeadlessOemDiscovery(input)) return true;
@@ -36,6 +37,7 @@ export function shouldPersistOemUrls(input: {
   ) {
     return true;
   }
+  if ((input.modelConfigurationCompleteness ?? 0) > 0) return true;
   if (
     (input.status === "verified" || input.status === "incomplete") &&
     input.modelMatchOnPage

@@ -12,6 +12,7 @@ import {
   fetchDocumentWithCap,
   hostnameFromUrl,
   isAllowedManufacturerHost,
+  isLikelySpecDocumentUrl,
   isManufacturerConfiguratorUrl,
   isResellerHostname,
   isExactCatalogOnManufacturerDocument,
@@ -37,6 +38,7 @@ import { extractTextFromPdfBytes } from "@/lib/services/fixtureSchedulePdf.servi
 import {
   assessModelConfiguration,
   isModelConfigurationComplete,
+  isNonOrderingSpecPdfText,
 } from "@/lib/services/fixtureManufacturerModelConfiguration.service";
 import { captureSpecOrderingGuideProofs } from "@/lib/services/fixtureManufacturerSpecGuideProof.service";
 import type { OfficialManufacturerSite } from "@/schemas/fixtureManufacturerEnrichment";
@@ -68,10 +70,14 @@ import {
   unknownConfigurationIssueLines,
 } from "@/lib/services/fixtureManufacturerUnknownConfigIssues";
 import {
+  applyFinalizedOrderCodeFromGuide,
+} from "@/lib/services/fixtureManufacturerOrderCodeGuide.service";
+import {
   complementManufacturerUrls,
   manufacturerProofSnapshot,
   mergePriorManufacturerEnrichment,
   resolveManufacturerVerificationStatus,
+  restoreSpecUrlsFromProof,
   stripUnverifiedOemUrls,
 } from "@/lib/services/fixtureManufacturerCompletion.service";
 import { snapshotLineForProofCapture } from "@/lib/services/fixtureManufacturerCatalogGrounding.service";
@@ -91,6 +97,33 @@ import {
   scheduleProductName,
   type FixtureScheduleLineDraft,
 } from "@/schemas/fixtureSchedule";
+import type { FixtureManufacturerFilledFields } from "@/schemas/fixtureManufacturerEnrichment";
+
+function blankManufacturerFilledFields(): FixtureManufacturerFilledFields {
+  return {
+    productName: null,
+    description: null,
+    catalogNumber: null,
+    model: null,
+    lampType: null,
+    wattage: null,
+    load: null,
+    wattsPerFoot: null,
+    voltage: null,
+    mounting: null,
+    dimming: null,
+    colorTemp: null,
+    lumens: null,
+    driver: null,
+  };
+}
+
+/** Web search guesses are not proof — only trust fields when a spec PDF is in hand. */
+function trustSearchFilledFields(merged: OpenAiFixtureManufacturerSearch): boolean {
+  if (isUserProvidedManufacturerEnrichment(merged.notes)) return true;
+  if (isHeadlessOemDiscovery({ notes: merged.notes })) return true;
+  return Boolean(normalizeManufacturerCatalogUrl(merged.specSheetUrl));
+}
 
 function applyProductNameFromPageTitle(
   line: Pick<FixtureScheduleLineDraft, "manufacturer" | "productName">,
@@ -459,13 +492,6 @@ async function attemptProofCapture(params: {
 
   if (fetched.kind === "pdf") {
     base.proofPageUrl = fetched.finalUrl;
-    // Any allowed-domain URL that fetches as a PDF IS the spec sheet —
-    // record it so the row keeps the link even if the user pasted it into
-    // the product-page hint slot, or the discovery URL only resolved to a
-    // PDF after redirect.
-    if (!base.specSheetUrl && urlOnOfficialDomain(fetched.finalUrl, allowedDomains)) {
-      base.specSheetUrl = fetched.finalUrl;
-    }
     let specText = "";
     try {
       specText = await extractTextFromPdfBytes(new Uint8Array(fetched.bytes));
@@ -473,7 +499,30 @@ async function attemptProofCapture(params: {
       specText = "";
     }
 
-      if (specText.trim()) {
+    const rejectedNonSpecPdf =
+      !isLikelySpecDocumentUrl(fetched.finalUrl) ||
+      isNonOrderingSpecPdfText(specText);
+
+    if (
+      !rejectedNonSpecPdf &&
+      !base.specSheetUrl &&
+      urlOnOfficialDomain(fetched.finalUrl, allowedDomains)
+    ) {
+      base.specSheetUrl = fetched.finalUrl;
+    }
+
+    if (rejectedNonSpecPdf && specText.trim()) {
+      if (base.specSheetUrl === fetched.finalUrl) base.specSheetUrl = null;
+      if (base.primaryDocumentUrl === fetched.finalUrl) base.primaryDocumentUrl = null;
+      base.modelConfigurationCompleteness = 0;
+      base.orderingGuideColumns = undefined;
+      base.confirmedConfigurationSegments = undefined;
+      base.unconfirmedConfigurationSegments = undefined;
+      base.verificationIssues = [
+        ...(base.verificationIssues ?? []),
+        "Linked PDF is not an OEM spec sheet — spectral data or photometric test report. Paste the cut sheet (SPEC_SHEET) from Downloads.",
+      ].slice(0, 8);
+    } else if (specText.trim()) {
       const canonicalGaps = listScheduleSpecGapsAfterFill(line, base.filledFields);
       const extraGaps = listScheduleExtraFieldGaps(
         line,
@@ -521,6 +570,11 @@ async function attemptProofCapture(params: {
           catalogEval: catalogEvalForConfig,
         });
         base.modelConfigurationCompleteness = configAssessment.completeness;
+        base.confirmedConfigurationSegments = configAssessment.confirmedSegments.slice(0, 16);
+        base.unconfirmedConfigurationSegments = configAssessment.unconfirmedSegments.slice(0, 16);
+        if (configAssessment.orderingGuideColumns.length > 0) {
+          base.orderingGuideColumns = configAssessment.orderingGuideColumns.slice(0, 20);
+        }
 
         if (configAssessment.reviewSegments.length > 0) {
           const gapItems = configAssessment.reviewSegments.map(
@@ -720,9 +774,11 @@ export async function captureManufacturerProof(
     site?.allowedDomains ??
     (officialDomain ? allowedDomainsForBrand(snap.manufacturer?.trim() ?? "", officialDomain) : []);
 
+  const trustFields = trustSearchFilledFields(merged);
+
   const base: FixtureManufacturerEnrichment = {
     status: "low_confidence",
-    confidence: merged.confidence ?? 0,
+    confidence: trustFields ? (merged.confidence ?? 0) : Math.min(merged.confidence ?? 0, 0.45),
     scheduleModel: model || undefined,
     officialManufacturerDomain: officialDomain,
     productPageUrl: normalizeManufacturerCatalogUrl(merged.productPageUrl),
@@ -736,8 +792,15 @@ export async function captureManufacturerProof(
         ? [snap.scheduleImageStoredFileId]
         : undefined,
     modelMatchOnPage: false,
-    filledFields: merged.filledFields,
-    notes: merged.notes ?? null,
+    filledFields: trustFields ? merged.filledFields : blankManufacturerFilledFields(),
+    notes: trustFields
+      ? merged.notes ?? null
+      : [
+          merged.notes,
+          "OEM specs withheld until spec sheet PDF is downloaded and the order code is checked against the ordering guide.",
+        ]
+          .filter(Boolean)
+          .join(" — "),
     searchedAt: new Date().toISOString(),
   };
 
@@ -930,6 +993,7 @@ export async function captureManufacturerProof(
     appendNote:
       "Agent removed unverified OEM URL(s) — paste the product or spec sheet link manually.",
   });
+  restoreSpecUrlsFromProof(base);
 
   const urlsVerifiedForPrimary = shouldPersistOemUrls({
     notes: base.notes,
@@ -937,8 +1001,10 @@ export async function captureManufacturerProof(
     proofPageStoredFileId: base.proofPageStoredFileId,
     proofPageUrl: base.proofPageUrl,
     proofImageStoredFileId: base.proofImageStoredFileId,
+    proofGuideImageStoredFileIds: base.proofGuideImageStoredFileIds,
     modelMatchOnPage: base.modelMatchOnPage,
     status: base.status,
+    modelConfigurationCompleteness: base.modelConfigurationCompleteness,
   });
 
   if (
@@ -1055,12 +1121,19 @@ export async function captureManufacturerProof(
       proofPageStoredFileId: base.proofPageStoredFileId,
       proofPageUrl: base.proofPageUrl,
       proofImageStoredFileId: base.proofImageStoredFileId,
+      proofGuideImageStoredFileIds: base.proofGuideImageStoredFileIds,
       modelMatchOnPage: base.modelMatchOnPage,
       status: base.status,
+      modelConfigurationCompleteness: base.modelConfigurationCompleteness,
     })
       ? complementManufacturerUrls(base)
       : base
   );
+  restoreSpecUrlsFromProof(base);
+
+  if (model) {
+    applyFinalizedOrderCodeFromGuide(base, model);
+  }
 
   const status = resolveManufacturerVerificationStatus({
     enrichment: base,

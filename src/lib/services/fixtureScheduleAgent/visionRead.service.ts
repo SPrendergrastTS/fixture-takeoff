@@ -155,7 +155,11 @@ export async function readFixtureZone(
   }
 
   if (!isOpenAiConfigured()) {
-    return { reading: fallback, source: "table_parse", retries: 0 };
+    const tableOnly = buildTableParseReading(input);
+    if (hasUsefulTableParseReading(tableOnly)) {
+      return { reading: tableOnly, source: "table_parse", retries: 0 };
+    }
+    return { reading: buildFallbackReading(input), source: "table_parse", retries: 0 };
   }
 
   let retries = 0;
@@ -427,6 +431,14 @@ function buildTableParseReading(input: VisionReadInput): ZoneReading {
     source: "table_parse",
     readError: false,
   };
+}
+
+function hasUsefulTableParseReading(reading: ZoneReading): boolean {
+  return Boolean(
+    reading.manufacturer?.trim() ||
+      reading.productName?.trim() ||
+      reading.model?.trim()
+  );
 }
 
 function canUseTableParseOnly(input: VisionReadInput): boolean {

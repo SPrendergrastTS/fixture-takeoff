@@ -24,6 +24,7 @@ import {
   assertExtractionNotCancelled,
   compareLuminaireScheduleTags,
 } from "@/lib/services/fixtureScheduleAgent/tools";
+import { isOpenAiConfigured } from "@/lib/env";
 import {
   type ScheduleSurveyReport,
   type ZoneReading,
@@ -198,8 +199,11 @@ export async function runReadPhase(input: ReadPhaseInput): Promise<ReadPhaseOutp
 
   const failureRate = total === 0 ? 0 : fullFailures / total;
   if (total > 0 && failureRate > PHASE_HARD_FAIL_THRESHOLD) {
+    const hint = !isOpenAiConfigured()
+      ? " OPENAI_API_KEY is not configured — add it to .env.local and restart the dev server."
+      : " PDF text quality may be too poor or the schedule layout is unsupported.";
     throw new ReadPhaseError(
-      `Could not read ${fullFailures}/${total} fixture zones. PDF text quality may be too poor or the schedule layout is unsupported.`
+      `Could not read ${fullFailures}/${total} fixture zones.${hint}`
     );
   }
 

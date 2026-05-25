@@ -10,6 +10,15 @@ import {
   unknownConfigurationIssueLines,
 } from "@/lib/services/fixtureManufacturerUnknownConfigIssues";
 import { scheduleModelHasPlaceholder } from "@/lib/services/fixtureManufacturerWeb.service";
+import { isRejectedNonSpecDocumentUrl } from "@/lib/services/fixtureManufacturerWeb.service";
+import {
+  enrichmentHasSpecSheetProof,
+  resolvedSpecSheetUrl,
+} from "@/lib/services/fixtureManufacturerCompletion.service";
+import {
+  buildOrderCodeGuideBreakdown,
+  orderCodeGuideUnknownLines,
+} from "@/lib/services/fixtureManufacturerOrderCodeGuide.service";
 
 export type ProofCaptureOutcome =
   | "ok"
@@ -102,10 +111,18 @@ export function buildManufacturerVerificationIssues(
 
   const issues: string[] = [];
 
-  if (snapshot.status === "incomplete") {
+  if (snapshot.specSheetUrl?.trim() && isRejectedNonSpecDocumentUrl(snapshot.specSheetUrl)) {
     issues.push(
-      "Most of the order code was decoded from the spec sheet — a few items still need checking."
+      "Saved PDF is not an OEM spec sheet — it is a spectral data or photometric test report. Paste the cut sheet (SPEC_SHEET) from the product Downloads."
     );
+  }
+
+  if (snapshot.status === "incomplete") {
+    if (!isRejectedNonSpecDocumentUrl(snapshot.specSheetUrl)) {
+      issues.push(
+        "Most of the order code was decoded from the spec sheet — a few items still need checking."
+      );
+    }
   }
 
   if (snapshot.status === "reseller_blocked") {
@@ -150,7 +167,7 @@ export function buildManufacturerVerificationIssues(
 
   if (!snapshot.hasPrimary) {
     issues.push(
-      "No official manufacturer link on file — add a product page or spec sheet URL on the manufacturer’s site."
+      "No spec sheet PDF on file — paste the OEM cut sheet link to verify the order code."
     );
   }
 
@@ -283,7 +300,12 @@ export function buildManufacturerVerificationGapSummary(
 ): ManufacturerVerificationGapSummary {
   const productUrl =
     hints?.productPageUrl?.trim() || enrichment.productPageUrl?.trim() || null;
-  const specUrl = hints?.specSheetUrl?.trim() || enrichment.specSheetUrl?.trim() || null;
+  const specUrl =
+    hints?.specSheetUrl?.trim() ||
+    resolvedSpecSheetUrl(enrichment) ||
+    enrichment.specSheetUrl?.trim() ||
+    null;
+  const hasSpecProof = enrichmentHasSpecSheetProof(enrichment);
 
   const snap = snapshotManufacturerVerification(enrichment, scheduleModel);
   const snapForIssues: ManufacturerVerificationSnapshot = {
@@ -317,6 +339,18 @@ export function buildManufacturerVerificationGapSummary(
     }
   }
 
+  const guideBreakdown = buildOrderCodeGuideBreakdown(scheduleTrimmed, enrichment);
+  if (
+    guideBreakdown &&
+    (guideBreakdown.fromPersistedProof || (guideBreakdown.completeness ?? 0) > 0)
+  ) {
+    for (const line of orderCodeGuideUnknownLines(guideBreakdown)) {
+      if (!gaps.some((g) => g.toLowerCase() === line.toLowerCase())) {
+        gaps.push(line);
+      }
+    }
+  }
+
   const baseIssues =
     enrichment.verificationIssues?.length &&
     enrichment.status !== "verified" &&
@@ -327,6 +361,7 @@ export function buildManufacturerVerificationGapSummary(
   for (const issue of baseIssues) {
     if (/^Lookup confidence is \d+%/.test(issue)) continue;
     if (issue === "One or more verification checks did not pass.") continue;
+    if (/product page URL|paste a product URL below/i.test(issue)) continue;
     if (
       /Most of the order code was decoded|Order code partially configured/i.test(issue) &&
       gaps.length > 0
@@ -352,10 +387,24 @@ export function buildManufacturerVerificationGapSummary(
   }
 
   if (!productUrl) {
-    gaps.unshift("Missing product page URL.");
+    /* Product page is optional — spec sheet PDF is the primary source. */
   }
   if (!specUrl) {
-    gaps.unshift("Missing spec sheet PDF URL.");
+    if (!hasSpecProof) {
+      gaps.unshift("Missing spec sheet PDF URL.");
+    }
+  }
+
+  const configPct = Math.round((enrichment.modelConfigurationCompleteness ?? 0) * 100);
+  const unknownCount = enrichment.unknownConfigurationItems?.length ?? 0;
+  if (scheduleTrimmed && specUrl && (configPct > 0 || unknownCount > 0)) {
+    if (unknownCount > 0) {
+      gaps.unshift(
+        `Order code ${configPct}% confirmed on spec sheet — ${unknownCount} segment(s) still need checking in the ordering guide.`
+      );
+    } else if (configPct > 0) {
+      gaps.unshift(`Order code ${configPct}% confirmed against the spec sheet ordering guide.`);
+    }
   }
 
   const filteredGaps = gaps.filter((g) => {
@@ -366,11 +415,10 @@ export function buildManufacturerVerificationGapSummary(
   });
 
   const needsUserInput =
-    !productUrl ||
-    !specUrl ||
+    (!specUrl && !hasSpecProof) ||
     (Boolean(specUrl) && !snap.hasProof) ||
     scheduleModelHasPlaceholder(scheduleTrimmed) ||
-    enrichment.status === "not_found" ||
+    (enrichment.status === "not_found" && !hasSpecProof) ||
     enrichment.status === "error";
 
   const actions: string[] = [];
@@ -384,18 +432,24 @@ export function buildManufacturerVerificationGapSummary(
 
   const pct = Math.round(enrichment.confidence * 100);
   const need = Math.round(MANUFACTURER_ENRICH_MIN_CONFIDENCE * 100);
-  const configPct = Math.round((enrichment.modelConfigurationCompleteness ?? 0) * 100);
+  const configPctDisplay = Math.round((enrichment.modelConfigurationCompleteness ?? 0) * 100);
 
   let title: string;
   if (enrichment.status === "verified") {
     title = filteredGaps.length > 0 ? "Verified — review flagged items" : "Verified";
   } else if (enrichment.status === "incomplete") {
     title =
-      configPct > 0 ? `Almost done — ${configPct}% confirmed` : "Needs a few details";
+      configPctDisplay > 0 ? `Almost done — ${configPctDisplay}% confirmed` : "Needs a few details";
   } else if (enrichment.status === "not_found") {
-    title = "No manufacturer links found";
+    title = hasSpecProof
+      ? configPctDisplay > 0
+        ? `Almost done — ${configPctDisplay}% confirmed`
+        : "Confirm order code on spec sheet"
+      : "Spec sheet not found";
   } else if (enrichment.status === "error") {
     title = "Lookup error";
+  } else if (!specUrl) {
+    title = "Need spec sheet PDF";
   } else {
     title = `Low confidence (${pct}%)`;
   }
@@ -403,16 +457,20 @@ export function buildManufacturerVerificationGapSummary(
   let intro: string;
   if (enrichment.status === "verified" && filteredGaps.length === 0) {
     intro =
-      configPct >= 100
+      configPctDisplay >= 100
         ? "Order code fully configured from the schedule and confirmed against the OEM spec sheet."
         : "Verified — OEM links, proof, and specs passed verification checks.";
   } else if (enrichment.status === "verified" && filteredGaps.length > 0) {
     intro = "Verified — a few optional items to double-check:";
   } else if (enrichment.status === "incomplete" && filteredGaps.length > 0) {
     intro =
-      configPct > 0
-        ? `We decoded ${configPct}% of the order code from the spec sheet. Still need you to confirm:`
+      configPctDisplay > 0
+        ? `We decoded ${configPctDisplay}% of the order code from the spec sheet. Still need you to confirm:`
         : "We read the spec sheet but a few order-code details still need confirming:";
+  } else if (!specUrl && enrichment.status !== "verified") {
+    intro = hasSpecProof
+      ? "We read the OEM spec sheet — confirm each order-code segment below against the ordering guide, then retry if needed."
+      : "Find the OEM spec sheet PDF, read the ordering guide, and check each segment of the order code against the schedule.";
   } else if (filteredGaps.length > 0) {
     intro = `Still open (${pct}% confidence, ${need}% needed for verified):`;
   } else {

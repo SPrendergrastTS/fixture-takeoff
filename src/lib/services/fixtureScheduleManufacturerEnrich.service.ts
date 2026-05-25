@@ -1,4 +1,8 @@
 import { isOpenAiConfigured } from "@/lib/env";
+import {
+  isLeanFixturePipelineEnabled,
+  LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE,
+} from "@/lib/services/fixturePipelineMode.service";
 import { ExtractionCancelledError } from "@/lib/services/fixtureScheduleExtractionCancel.service";
 import {
   resolveOfficialManufacturerSite,
@@ -466,6 +470,7 @@ export async function reEnrichUnconfirmedOemLines(
     onProgress?: MfrEnrichProgressCallback;
     shouldAbort?: () => boolean | Promise<boolean>;
     onRowCheckpoint?: (tag: string) => Promise<void>;
+    onPreviewLines?: (lines: FixtureScheduleLineDraft[]) => Promise<void>;
   }
 ): Promise<{ lines: FixtureScheduleLineDraft[]; warnings: string[] }> {
   const pending = lines.filter((line) => {
@@ -476,7 +481,21 @@ export async function reEnrichUnconfirmedOemLines(
   if (pending.length === 0) {
     return { lines, warnings: [] };
   }
-  const result = await enrichFixtureLinesFromManufacturerWeb(pending, options);
+  const previewOptions = options?.onPreviewLines
+    ? {
+        ...options,
+        onPreviewLines: async (partialLines: FixtureScheduleLineDraft[]) => {
+          const byTag = new Map(
+            partialLines.map((line) => [line.tag.trim().toUpperCase(), line] as const)
+          );
+          const merged = lines.map(
+            (line) => byTag.get(line.tag.trim().toUpperCase()) ?? line
+          );
+          await options.onPreviewLines!(merged);
+        },
+      }
+    : options;
+  const result = await enrichFixtureLinesFromManufacturerWeb(pending, previewOptions);
   const byTag = new Map(
     result.lines.map((line) => [line.tag.trim().toUpperCase(), line] as const)
   );
@@ -497,8 +516,14 @@ export async function enrichFixtureLinesFromManufacturerWeb(
     shouldAbort?: () => boolean | Promise<boolean>;
     /** Persist per-row enrich checkpoint (e.g. traceJson tag list). */
     onRowCheckpoint?: (tag: string) => Promise<void>;
+    /** Partial preview snapshot while manufacturer lookup is still running. */
+    onPreviewLines?: (lines: FixtureScheduleLineDraft[]) => Promise<void>;
   }
 ): Promise<{ lines: FixtureScheduleLineDraft[]; warnings: string[] }> {
+  if (isLeanFixturePipelineEnabled()) {
+    return { lines, warnings: [LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE] };
+  }
+
   const checkAbort = async () => {
     if (options?.shouldAbort && (await options.shouldAbort())) {
       throw new ExtractionCancelledError();
@@ -816,6 +841,13 @@ export async function enrichFixtureLinesFromManufacturerWeb(
         activeTag: null,
         activeKind: null,
       });
+
+      for (const result of batchResults) {
+        out[result.index] = result.line;
+      }
+      if (options?.onPreviewLines) {
+        await options.onPreviewLines([...out]);
+      }
 
       return batchResults;
     }

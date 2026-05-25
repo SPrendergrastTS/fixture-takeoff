@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/card";
 import type {
   FixtureScheduleLineDraft,
+  FixtureScheduleLeanSpecSearchProgress,
   FixtureScheduleMfrEnrichProgress,
   FixtureSchedulePreviewV1,
 } from "@/schemas/fixtureSchedule";
@@ -37,6 +38,10 @@ import { IncompleteManufacturerLookupsPanel } from "@/components/drawings/incomp
 import {
   buildExtractionLoadingSteps,
   filterFixtureScheduleIssueWarnings,
+  isExtractionThinkingComplete,
+  isFixtureScheduleDraftPreview,
+  isLeanPipelineExtractionStep,
+  LEAN_SPEC_SEARCH_DRAFT_PREVIEW_WARNING,
   mergePreviewLinesPreservingEdits,
 } from "@/schemas/fixtureSchedule";
 
@@ -79,17 +84,39 @@ export function DrawingReviewClient({
   const [mfrEnrich, setMfrEnrich] = React.useState<FixtureScheduleMfrEnrichProgress | null>(
     null
   );
+  const [leanSpecSearch, setLeanSpecSearch] =
+    React.useState<FixtureScheduleLeanSpecSearchProgress | null>(null);
   const [completedTraceSteps, setCompletedTraceSteps] = React.useState<string[]>([]);
 
   const active = status === "queued" || status === "running";
+  const leanPipelineActive =
+    isLeanPipelineExtractionStep(step) ||
+    completedTraceSteps.some((s) => s === "intake" || s === "spec-search") ||
+    Boolean(leanSpecSearch?.tags.length);
+  const thinkingSteps = React.useMemo(
+    () =>
+      buildExtractionLoadingSteps(
+        step,
+        status,
+        completedTraceSteps,
+        mfrEnrich,
+        leanSpecSearch
+      ),
+    [step, status, completedTraceSteps, mfrEnrich, leanSpecSearch]
+  );
+  const phasesComplete = React.useMemo(
+    () => isExtractionThinkingComplete(thinkingSteps, status),
+    [thinkingSteps, status]
+  );
+  const resultsReady = status === "succeeded" || lines.length > 0;
+  const needsStatusPoll =
+    !committed &&
+    status !== "failed" &&
+    status !== "cancelled" &&
+    (active || !resultsReady);
   const issueWarnings = React.useMemo(
     () => filterFixtureScheduleIssueWarnings(preview?.warnings ?? []),
     [preview?.warnings]
-  );
-  const thinkingSteps = React.useMemo(
-    () =>
-      buildExtractionLoadingSteps(step, status, completedTraceSteps, mfrEnrich),
-    [step, status, completedTraceSteps, mfrEnrich]
   );
 
   React.useEffect(() => {
@@ -109,6 +136,7 @@ export function DrawingReviewClient({
       setStatus(res.status);
       setStep(res.step);
       setMfrEnrich(res.mfrEnrich);
+      setLeanSpecSearch(res.leanSpecSearch);
       setCompletedTraceSteps(res.completedTraceSteps);
       setErrorMessage(res.errorMessage);
       setCommitted(res.committed);
@@ -121,7 +149,7 @@ export function DrawingReviewClient({
 
     void refresh();
 
-    if (!active) {
+    if (!needsStatusPoll) {
       return () => {
         cancelled = true;
       };
@@ -132,7 +160,7 @@ export function DrawingReviewClient({
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [active, committed, drawingUploadId]);
+  }, [committed, drawingUploadId, needsStatusPoll]);
 
   React.useEffect(() => {
     if (preview?.lines && lines.length === 0) {
@@ -151,6 +179,7 @@ export function DrawingReviewClient({
     setStatus("queued");
     setStep(null);
     setMfrEnrich(null);
+    setLeanSpecSearch(null);
     setCompletedTraceSteps([]);
     setErrorMessage(null);
     setPreview(null);
@@ -227,6 +256,12 @@ export function DrawingReviewClient({
   }
 
   const showReviewTable = !committed && (status === "succeeded" || lines.length > 0);
+  const draftPreview =
+    active && lines.length > 0 && isFixtureScheduleDraftPreview(preview?.warnings);
+  const leanSpecSearchDraft = Boolean(
+    preview?.warnings?.includes(LEAN_SPEC_SEARCH_DRAFT_PREVIEW_WARNING)
+  );
+  const stuckFinalizing = active && !resultsReady && phasesComplete;
 
   return (
     <div className="flex flex-col gap-6">
@@ -234,10 +269,26 @@ export function DrawingReviewClient({
         <h2 className="text-lg font-semibold tracking-tight">Review fixture schedule</h2>
         <p className="text-sm text-muted-foreground">{fileName}</p>
         <p className="mt-1 text-xs text-muted-foreground">
-          AI reads the lighting fixture schedule table from the PDF, maps columns (TYPE, MODEL,
-          LOAD, etc.), and builds a complete takeoff for your review.
+          {leanPipelineActive
+            ? "Document Intake extracts schedule rows from your PDF, then Spec Searcher resolves OEM spec sheets per fixture."
+            : "AI reads the lighting fixture schedule table from the PDF, maps columns (TYPE, MODEL, LOAD, etc.), and builds a complete takeoff for your review."}
         </p>
       </div>
+
+      {!committed && active ? (
+        <ExtractionProgressPanel
+          active={active}
+          status={status}
+          thinkingSteps={thinkingSteps}
+          mfrEnrich={mfrEnrich}
+          leanPipelineActive={leanPipelineActive}
+          pipelineStep={step}
+          aborting={aborting}
+          runComplete={resultsReady}
+          resultsReady={resultsReady}
+          onAbort={() => void onAbortExtraction()}
+        />
+      ) : null}
 
       {committed ? (
         <Card>
@@ -253,16 +304,45 @@ export function DrawingReviewClient({
         </Card>
       ) : null}
 
-      <ExtractionProgressPanel
-        active={active}
-        status={status}
-        thinkingSteps={thinkingSteps}
-        mfrEnrich={mfrEnrich}
-        pipelineStep={step}
-        aborting={aborting}
-        runComplete={status === "succeeded"}
-        onAbort={() => void onAbortExtraction()}
-      />
+      {stuckFinalizing ? (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-sm">
+          <p className="font-medium text-foreground">Still finalizing results…</p>
+          <p className="mt-1 text-muted-foreground">
+            All extraction steps finished but the schedule preview has not loaded yet. This usually
+            takes a few seconds — use Stop if it stays stuck.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-3"
+            disabled={aborting}
+            onClick={() => void onAbortExtraction()}
+          >
+            {aborting ? (
+              <>
+                <Loader2Icon className="mr-2 size-4 animate-spin" />
+                Stopping…
+              </>
+            ) : (
+              "Stop extraction"
+            )}
+          </Button>
+        </div>
+      ) : null}
+
+      {draftPreview ? (
+        <div className="rounded-lg border border-primary/30 bg-primary/5 px-4 py-3 text-sm">
+          <p className="font-medium text-foreground">
+            {leanSpecSearchDraft ? "Draft schedule from intake" : "Draft schedule ready"}
+          </p>
+          <p className="mt-1 text-muted-foreground">
+            {leanSpecSearchDraft
+              ? "Rows below are from the Document Intake agent. Spec Searcher is filling OEM links and resolved models as each fixture completes."
+              : "Rows are available below while manufacturer verification and final cleanup continue. Manufacturer columns will fill in as lookups complete."}
+          </p>
+        </div>
+      ) : null}
 
       {status === "failed" ? (
         <Card className="border-destructive/40">
@@ -284,15 +364,29 @@ export function DrawingReviewClient({
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 px-4 py-3 text-sm text-amber-950 dark:text-amber-100">
           <p className="font-medium">Extraction notes</p>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-amber-900/90 dark:text-amber-100/90">
-            {issueWarnings.map((warning) => (
-              <li key={warning}>{warning}</li>
+            {issueWarnings.map((warning, index) => (
+              <li key={`${index}-${warning}`}>{warning}</li>
             ))}
           </ul>
         </div>
       ) : null}
 
-      {status === "succeeded" && !committed && lines.length > 0 ? (
+      {status === "succeeded" && !committed && lines.length > 0 && !leanPipelineActive ? (
         <IncompleteManufacturerLookupsPanel lines={lines} />
+      ) : null}
+
+      {status === "succeeded" && !committed && leanPipelineActive && lines.length > 0 ? (
+        <div className="rounded-lg border border-border/60 bg-muted/20 px-4 py-3 text-sm">
+          <p className="font-medium text-foreground">Lean pipeline finished</p>
+          <p className="mt-1 text-muted-foreground">
+            {lines.length} row(s) from Document Intake
+            {lines.filter((l) => l.manufacturerEnrichment?.specSheetUrl).length > 0
+              ? ` · ${lines.filter((l) => l.manufacturerEnrichment?.specSheetUrl).length} with OEM spec links`
+              : " · Spec Searcher did not find OEM PDFs yet (web search provider is still a stub)"}
+            . Expand <span className="font-medium">Agent run summary</span> above for step-by-step
+            detail.
+          </p>
+        </div>
       ) : null}
 
       {status === "succeeded" && !committed && lines.length === 0 ? (
@@ -307,14 +401,8 @@ export function DrawingReviewClient({
           <CardHeader>
             <CardTitle>Extracted rows</CardTitle>
             <CardDescription>
-              Edit tags, quantities, and specs, then save to the database.
-              {preview?.pageCount
-                ? ` (${lines.length} rows · ${preview.pageCount} pages in PDF${
-                    preview.schedulePageNumbers?.length
-                      ? ` · sheets ${preview.schedulePageNumbers.join(", ")}`
-                      : ""
-                  })`
-                : null}
+              Schedule data from Document Intake; OEM columns from Spec Searcher.
+              {lines.length > 0 ? ` (${lines.length} rows)` : null}
             </CardDescription>
             {showRetry ? (
               <CardAction>
@@ -346,6 +434,28 @@ export function DrawingReviewClient({
             />
           </CardContent>
         </Card>
+      ) : null}
+
+      {!committed && !active && leanPipelineActive && status === "succeeded" ? (
+        <ExtractionProgressPanel
+          active={false}
+          status={status}
+          thinkingSteps={thinkingSteps}
+          mfrEnrich={mfrEnrich}
+          leanPipelineActive={leanPipelineActive}
+          pipelineStep={step}
+          aborting={aborting}
+          runComplete
+          resultsReady
+          onAbort={() => void onAbortExtraction()}
+        />
+      ) : null}
+
+      {!committed && !resultsReady && status !== "failed" && !active ? (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2Icon className="size-4 animate-spin" aria-hidden />
+          Loading extraction results…
+        </p>
       ) : null}
     </div>
   );

@@ -1,22 +1,9 @@
 /**
- * Next.js 16 renamed `middleware.ts` to `proxy.ts`. This file gates every route behind Clerk
- * by default; carve out exceptions here (not inside server actions) when we need public surfaces.
+ * Next.js 16 renamed `middleware.ts` to `proxy.ts`. When Clerk is disabled we use a
+ * no-op handler so invalid/missing keys never reach `@clerk/nextjs`.
  */
-import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
-
-const isPublicRoute = createRouteMatcher([
-  "/api/jobs/fixture-schedule-extraction",
-]);
-
-const hasClerkPublishableKey = Boolean(
-  process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim()
-);
-
-export default clerkMiddleware(async (auth, req) => {
-  if (isPublicRoute(req)) return;
-  if (!hasClerkPublishableKey) return;
-  await auth.protect();
-});
+import { isClerkEnabled } from "@/lib/auth/clerk-config";
+import passthrough from "@/proxy.passthrough";
 
 export const config = {
   matcher: [
@@ -25,3 +12,22 @@ export const config = {
     "/__clerk/(.*)",
   ],
 };
+
+type ProxyHandler = typeof passthrough;
+
+let clerkHandler: ProxyHandler | null = null;
+
+function getClerkHandler(): ProxyHandler {
+  if (!clerkHandler) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    clerkHandler = require("@/proxy.clerk").default as ProxyHandler;
+  }
+  return clerkHandler;
+}
+
+export default function proxy(
+  ...args: Parameters<ProxyHandler>
+): ReturnType<ProxyHandler> {
+  if (!isClerkEnabled()) return passthrough(...args);
+  return getClerkHandler()(...args);
+}

@@ -10,8 +10,13 @@ import {
   type FixtureManufacturerEnrichment,
 } from "@/schemas/fixtureManufacturerEnrichment";
 import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
-import { safeHttpsUrl } from "@/lib/services/fixtureManufacturerWeb.service";
-import type { CatalogMatchEvaluation } from "@/lib/services/fixtureManufacturerWeb.service";
+import {
+  isLikelySpecDocumentUrl,
+  isRejectedNonSpecDocumentUrl,
+  normalizeManufacturerCatalogUrl,
+  safeHttpsUrl,
+  type CatalogMatchEvaluation,
+} from "@/lib/services/fixtureManufacturerWeb.service";
 import { isHeadlessOemDiscovery, isUserProvidedManufacturerEnrichment, shouldPersistOemUrls } from "@/lib/services/fixtureManufacturerHeadlessDiscovery";
 import {
   MODEL_CONFIG_INCOMPLETE_THRESHOLD,
@@ -132,6 +137,59 @@ export function manufacturerEnrichmentNotesForDisplay(
   return productName ?? null;
 }
 
+/** Best spec PDF URL even when only proofPageUrl was kept after verification. */
+export function resolvedSpecSheetUrl(
+  enrichment: Pick<
+    FixtureManufacturerEnrichment,
+    "specSheetUrl" | "proofPageUrl" | "primaryDocumentUrl"
+  > | null | undefined
+): string | null {
+  if (!enrichment) return null;
+  for (const raw of [
+    enrichment.specSheetUrl,
+    enrichment.proofPageUrl,
+    enrichment.primaryDocumentUrl,
+  ]) {
+    const url = safeHttpsUrl(raw?.trim() ?? "");
+    if (!url) continue;
+    if (isLikelySpecDocumentUrl(url)) {
+      return normalizeManufacturerCatalogUrl(url) ?? url;
+    }
+  }
+  return null;
+}
+
+/** True when the agent downloaded or read an OEM spec sheet (ordering guide evidence). */
+export function enrichmentHasSpecSheetProof(
+  enrichment: FixtureManufacturerEnrichment | null | undefined
+): boolean {
+  if (!enrichment) return false;
+  if (enrichment.proofGuideImageStoredFileIds?.length) return true;
+  const specUrl = resolvedSpecSheetUrl(enrichment);
+  const rejectedStored =
+    isRejectedNonSpecDocumentUrl(enrichment.specSheetUrl) ||
+    isRejectedNonSpecDocumentUrl(enrichment.proofPageUrl);
+  if (rejectedStored && !specUrl) return false;
+  if (!specUrl) return false;
+  if (enrichment.proofPageStoredFileId?.trim()) return true;
+  if ((enrichment.modelConfigurationCompleteness ?? 0) > 0) return true;
+  return (enrichment.unknownConfigurationItems ?? []).some((item) =>
+    /ordering guide|spec sheet/i.test(item)
+  );
+}
+
+/** Restore specSheetUrl / primaryDocumentUrl from proof capture when URLs were stripped. */
+export function restoreSpecUrlsFromProof(enrichment: FixtureManufacturerEnrichment): void {
+  const spec = resolvedSpecSheetUrl(enrichment);
+  if (!spec) return;
+  if (!enrichment.specSheetUrl?.trim()) {
+    enrichment.specSheetUrl = spec;
+  }
+  if (!enrichment.primaryDocumentUrl?.trim()) {
+    enrichment.primaryDocumentUrl = spec;
+  }
+}
+
 /**
  * True when saved URLs were demoted by Phase D (model not on document, wrong domain, etc.).
  * Rescue phases use this to re-try even when a spec URL is already stored.
@@ -165,8 +223,11 @@ export function manufacturerOutboundLinksVisible(
 ): boolean {
   if (!enrichment) return false;
 
+  if (enrichmentHasSpecSheetProof(enrichment)) return true;
+
   const hasUrl = Boolean(
-    enrichment.primaryDocumentUrl?.trim() ||
+    resolvedSpecSheetUrl(enrichment) ||
+      enrichment.primaryDocumentUrl?.trim() ||
       enrichment.productPageUrl?.trim() ||
       enrichment.specSheetUrl?.trim()
   );
@@ -205,10 +266,18 @@ export function stripUnverifiedOemUrls(
       proofPageStoredFileId: enrichment.proofPageStoredFileId,
       proofPageUrl: enrichment.proofPageUrl,
       proofImageStoredFileId: enrichment.proofImageStoredFileId,
+      proofGuideImageStoredFileIds: enrichment.proofGuideImageStoredFileIds,
       modelMatchOnPage: enrichment.modelMatchOnPage,
       status: enrichment.status,
+      modelConfigurationCompleteness: enrichment.modelConfigurationCompleteness,
     })
   ) {
+    restoreSpecUrlsFromProof(enrichment);
+    return false;
+  }
+
+  if (enrichmentHasSpecSheetProof(enrichment)) {
+    restoreSpecUrlsFromProof(enrichment);
     return false;
   }
 
@@ -254,14 +323,18 @@ export function hitlManufacturerUrlHints(
     proofPageStoredFileId: enrichment.proofPageStoredFileId,
     proofPageUrl: enrichment.proofPageUrl,
     proofImageStoredFileId: enrichment.proofImageStoredFileId,
+    proofGuideImageStoredFileIds: enrichment.proofGuideImageStoredFileIds,
     modelMatchOnPage: enrichment.modelMatchOnPage,
     status: enrichment.status,
+    modelConfigurationCompleteness: enrichment.modelConfigurationCompleteness,
   });
-  if (!persist) return { productPageUrl: "", specSheetUrl: "" };
+  if (!persist && !enrichmentHasSpecSheetProof(enrichment)) {
+    return { productPageUrl: "", specSheetUrl: "" };
+  }
 
   return {
     productPageUrl: enrichment.productPageUrl?.trim() ?? "",
-    specSheetUrl: enrichment.specSheetUrl?.trim() ?? "",
+    specSheetUrl: resolvedSpecSheetUrl(enrichment) ?? "",
   };
 }
 
@@ -347,6 +420,16 @@ export function mergePriorManufacturerEnrichment(
       : prior.proofGuideImageStoredFileIds;
   base.modelConfigurationCompleteness =
     base.modelConfigurationCompleteness ?? prior.modelConfigurationCompleteness;
+  base.confirmedConfigurationSegments =
+    base.confirmedConfigurationSegments?.length
+      ? base.confirmedConfigurationSegments
+      : prior.confirmedConfigurationSegments;
+  base.unconfirmedConfigurationSegments =
+    base.unconfirmedConfigurationSegments?.length
+      ? base.unconfirmedConfigurationSegments
+      : prior.unconfirmedConfigurationSegments;
+  base.orderingGuideColumns =
+    base.orderingGuideColumns?.length ? base.orderingGuideColumns : prior.orderingGuideColumns;
 
   if (!hasFilledFieldValues(base.filledFields, base.filledExtraFields)) {
     base.filledFields = prior.filledFields ?? base.filledFields;
@@ -376,12 +459,10 @@ export function manufacturerProofSnapshot(enrichment: FixtureManufacturerEnrichm
       enrichment.proofGuideImageStoredFileIds?.length ||
       enrichment.proofPageUrl
   );
-  const hasPrimary = Boolean(enrichment.primaryDocumentUrl?.trim());
+  const resolvedSpec = resolvedSpecSheetUrl(enrichment);
+  const hasPrimary = Boolean(enrichment.primaryDocumentUrl?.trim() || resolvedSpec);
   const catalogOk = !enrichment.scheduleModel?.trim() || Boolean(enrichment.modelMatchOnPage);
-  const hasSpecPrimary = Boolean(
-    enrichment.specSheetUrl?.trim() &&
-      enrichment.primaryDocumentUrl?.trim() === enrichment.specSheetUrl?.trim()
-  );
+  const hasSpecPrimary = Boolean(resolvedSpec);
   const confOk = enrichment.confidence >= MANUFACTURER_ENRICH_MIN_CONFIDENCE;
 
   return { hasProof, hasPrimary, catalogOk, hasSpecPrimary, confOk };
@@ -398,6 +479,7 @@ export function resolveManufacturerVerificationStatus(input: {
   catalogEval?: CatalogMatchEvaluation;
 }): FixtureManufacturerEnrichment["status"] {
   const enriched = complementManufacturerUrls(input.enrichment);
+  restoreSpecUrlsFromProof(enriched);
   const snap = manufacturerProofSnapshot(enriched);
   const hasFilled = hasFilledFieldValues(enriched.filledFields, enriched.filledExtraFields);
   const nearSpecVerified =
@@ -455,6 +537,14 @@ export function resolveManufacturerVerificationStatus(input: {
     return "incomplete";
   }
 
+  if (snap.hasSpecPrimary && snap.hasProof && hasConfigGaps) {
+    return "incomplete";
+  }
+
+  if (!snap.hasPrimary && enrichmentHasSpecSheetProof(enriched)) {
+    return configIncomplete || hasConfigGaps ? "incomplete" : "low_confidence";
+  }
+
   if (!snap.hasPrimary) {
     return hasFilled ? "low_confidence" : "not_found";
   }
@@ -467,8 +557,9 @@ export function reconcileManufacturerEnrichmentStatus(
   enrichment: FixtureManufacturerEnrichment
 ): FixtureManufacturerEnrichment {
   const complemented = complementManufacturerUrls(enrichment);
+  restoreSpecUrlsFromProof(complemented);
   const primary =
-    complemented.specSheetUrl?.trim() ||
+    resolvedSpecSheetUrl(complemented) ||
     complemented.productPageUrl?.trim() ||
     complemented.primaryDocumentUrl?.trim() ||
     null;

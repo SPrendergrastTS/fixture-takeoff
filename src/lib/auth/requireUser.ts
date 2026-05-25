@@ -8,12 +8,12 @@
  * (every action's return type already includes `{ ok: false; error: string }`). Throwing
  * propagated as an unhandled exception to the client, which is hostile UX.
  *
- * Keyless dev mode: when `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` is unset we treat the local
- * developer as a synthetic single user (`local-dev-user`). This mirrors `proxy.ts`, which
- * already skips `auth.protect()` in the same condition. Set real Clerk keys (any
- * environment that does, including production) to flip both layers back on.
+ * When Clerk is disabled (missing or invalid keys) we treat the developer as a synthetic
+ * single user (`local-dev-user`). Set valid Clerk keys to flip auth back on.
  */
 import { auth } from "@clerk/nextjs/server";
+
+import { DEV_USER_ID, isClerkEnabled } from "@/lib/auth/clerk-config";
 
 export type AuthorizedResult = { ok: true; userId: string };
 /**
@@ -33,19 +33,8 @@ const UNAUTHORIZED: UnauthorizedResult = {
   code: "unauthorized",
 };
 
-/**
- * Stable userId for the keyless-dev / no-Clerk-key path. Anything later that joins on
- * `userId` (audit columns, per-user data) will key on this single ID for every local
- * developer — fine for dev, deliberately ugly so it never escapes to production.
- */
-const DEV_USER_ID = "local-dev-user";
-
-function isClerkConfigured(): boolean {
-  return Boolean(process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim());
-}
-
 export async function requireUserId(): Promise<AuthorizedResult | UnauthorizedResult> {
-  if (!isClerkConfigured()) {
+  if (!isClerkEnabled()) {
     return { ok: true, userId: DEV_USER_ID };
   }
   const { userId } = await auth();

@@ -20,6 +20,13 @@ import {
   recommendStrategyFromProcurementMetrics,
 } from "@/lib/services/procurementAgent/metrics";
 
+/** Peerless, Gotham, Lithonia, etc. — catalog + spec PDFs on acuitybrands.com. */
+export function siteUsesAcuityCatalog(site: Pick<OfficialManufacturerSite, "allowedDomains">): boolean {
+  return site.allowedDomains.some((d) =>
+    d.replace(/^www\./, "").toLowerCase().includes("acuitybrands.com")
+  );
+}
+
 function profileFromMemoryRule(
   domain: string,
   key: string,
@@ -102,6 +109,15 @@ export async function resolveManufacturerSiteProfile(input: {
   const domain =
     registrableDomain(input.site.officialDomain) ??
     input.site.officialDomain.replace(/^www\./, "").toLowerCase();
+
+  if (siteUsesAcuityCatalog(input.site)) {
+    return manufacturerSiteProfileSchema.parse({
+      domain,
+      strategy: "acuity_headless",
+      source: "builtin",
+      notes: "Acuity Brands catalog site — headless search opens Spec Sheets and captures the PDF.",
+    });
+  }
 
   const fromBuiltin = builtinProfileForDomain(domain);
   if (fromBuiltin) return fromBuiltin;

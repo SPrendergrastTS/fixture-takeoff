@@ -102,57 +102,6 @@ export function DrawingPdfDropzone({
         }}
       />
 
-      <div
-        role="presentation"
-        onClick={() => {
-          if (!disabled) inputRef.current?.click();
-        }}
-        onDragEnter={(ev) => {
-          ev.preventDefault();
-          if (!disabled) setIsDragging(true);
-        }}
-        onDragOver={(ev) => {
-          ev.preventDefault();
-          if (!disabled) setIsDragging(true);
-        }}
-        onDragLeave={(ev) => {
-          ev.preventDefault();
-          if (!ev.currentTarget.contains(ev.relatedTarget as Node)) {
-            setIsDragging(false);
-          }
-        }}
-        onDrop={(ev) => {
-          ev.preventDefault();
-          setIsDragging(false);
-          if (disabled) return;
-          const dropped = ev.dataTransfer.files;
-          if (dropped?.length) addFiles(dropped);
-        }}
-        className={cn(
-          "flex min-h-[9rem] cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-6 text-center transition-colors",
-          disabled && "pointer-events-none opacity-60",
-          isDragging
-            ? "border-primary bg-primary/10 text-foreground"
-            : "border-border/80 bg-muted/20 text-muted-foreground hover:border-foreground/25 hover:bg-muted/35"
-        )}
-      >
-        <UploadIcon
-          className={cn("size-9 shrink-0", isDragging ? "text-primary" : "text-muted-foreground/80")}
-          strokeWidth={1.25}
-          aria-hidden
-        />
-        <div className="space-y-0.5 text-xs leading-snug">
-          <p className="font-medium text-foreground/90">
-            {isDragging ? "Drop PDFs here" : "Drop PDF drawings here"}
-          </p>
-          <p className="text-muted-foreground">
-            or click to browse · PDF only · up to {maxMb}MB each
-          </p>
-        </div>
-      </div>
-
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
-
       {files.length > 0 ? (
         <ul className="flex flex-col gap-2 rounded-lg border bg-muted/15 p-2">
           {files.map((staged) => {
@@ -163,8 +112,8 @@ export function DrawingPdfDropzone({
                 key={staged.id}
                 className="flex flex-col gap-2 rounded-md border bg-card px-3 py-2 sm:flex-row sm:items-center"
               >
-                <div className="flex min-w-0 flex-1 items-start gap-2">
-                  <FileTextIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 flex-1">
                     {isEditing ? (
                       <Input
@@ -226,6 +175,57 @@ export function DrawingPdfDropzone({
           })}
         </ul>
       ) : null}
+
+      <div
+        role="presentation"
+        onClick={() => {
+          if (!disabled) inputRef.current?.click();
+        }}
+        onDragEnter={(ev) => {
+          ev.preventDefault();
+          if (!disabled) setIsDragging(true);
+        }}
+        onDragOver={(ev) => {
+          ev.preventDefault();
+          if (!disabled) setIsDragging(true);
+        }}
+        onDragLeave={(ev) => {
+          ev.preventDefault();
+          if (!ev.currentTarget.contains(ev.relatedTarget as Node)) {
+            setIsDragging(false);
+          }
+        }}
+        onDrop={(ev) => {
+          ev.preventDefault();
+          setIsDragging(false);
+          if (disabled) return;
+          const dropped = ev.dataTransfer.files;
+          if (dropped?.length) addFiles(dropped);
+        }}
+        className={cn(
+          "flex min-h-[9rem] cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-6 text-center transition-colors",
+          disabled && "pointer-events-none opacity-60",
+          isDragging
+            ? "border-primary bg-primary/10 text-foreground"
+            : "border-border/80 bg-muted/20 text-muted-foreground hover:border-foreground/25 hover:bg-muted/35"
+        )}
+      >
+        <UploadIcon
+          className={cn("size-9 shrink-0", isDragging ? "text-primary" : "text-muted-foreground/80")}
+          strokeWidth={1.25}
+          aria-hidden
+        />
+        <div className="space-y-0.5 text-xs leading-snug">
+          <p className="font-medium text-foreground/90">
+            {isDragging ? "Drop PDFs here" : "Drop PDF drawings here"}
+          </p>
+          <p className="text-muted-foreground">
+            or click to browse · PDF only · up to {maxMb}MB each
+          </p>
+        </div>
+      </div>
+
+      {error ? <p className="text-xs text-destructive">{error}</p> : null}
     </section>
   );
 }

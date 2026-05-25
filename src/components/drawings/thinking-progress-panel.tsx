@@ -3,7 +3,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import {
   CheckIcon,
-  ChevronRightIcon,
+  ChevronUpIcon,
   Loader2Icon,
   SquareIcon,
   XIcon,
@@ -16,17 +16,6 @@ import type {
   ExtractionThinkingStep,
   ExtractionThinkingStepState,
 } from "@/schemas/fixtureSchedule";
-
-const THINKING_STYLES = `
-  @keyframes thinking-shimmer {
-    from { background-position: 0% 50%; }
-    to { background-position: 100% 50%; }
-  }
-  .thinking-active-text {
-    background-size: 220% 100%;
-    animation: thinking-shimmer 900ms ease-in-out infinite alternate;
-  }
-`;
 
 function findActiveFocus(steps: ExtractionThinkingStep[]): {
   phase: ExtractionThinkingStep;
@@ -129,7 +118,7 @@ export function ThinkingStepTree({
               >
                 {step.label}
               </p>
-              {step.detail?.trim() ? (
+              {step.detail?.trim() && !step.id.startsWith("evaluate") ? (
                 <p className="mt-0.5 text-[10px] leading-snug text-muted-foreground/90">
                   {step.detail.trim()}
                 </p>
@@ -155,18 +144,20 @@ function ExpandToggle({
   label: string;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="sm"
       onClick={onToggle}
       aria-expanded={expanded}
       aria-label={expanded ? `Hide ${label} steps` : `Show ${label} steps`}
-      className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+      className="h-7 w-7 shrink-0 p-0 text-muted-foreground hover:text-foreground"
     >
-      <ChevronRightIcon
-        className={cn("size-3.5 transition-transform duration-200", expanded && "rotate-90")}
+      <ChevronUpIcon
+        className={cn("size-3.5 transition-transform duration-200", expanded && "rotate-180")}
         aria-hidden
       />
-    </button>
+    </Button>
   );
 }
 
@@ -178,6 +169,7 @@ export function ExpandableProgressCard({
   toggleLabel,
   summary,
   trailing,
+  trailingCounter,
   progress,
   footer,
   detailSteps,
@@ -189,6 +181,8 @@ export function ExpandableProgressCard({
   toggleLabel: string;
   summary: ReactNode;
   trailing?: ReactNode;
+  /** Matches header counter width so the expand toggle aligns with the trailing action button. */
+  trailingCounter?: string;
   progress?: number;
   footer?: ReactNode;
   detailSteps: ExtractionThinkingStep[];
@@ -200,9 +194,8 @@ export function ExpandableProgressCard({
       aria-busy={ariaBusy}
       aria-label={ariaLabel}
     >
-      <div className="flex items-center gap-1">
-        <ExpandToggle expanded={expanded} onToggle={onToggle} label={toggleLabel} />
-        <div className="min-w-0 flex-1">{summary}</div>
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center overflow-hidden">{summary}</div>
         {trailing}
       </div>
 
@@ -210,10 +203,27 @@ export function ExpandableProgressCard({
         <Progress value={progress} className="mt-2.5 h-1" />
       ) : null}
 
-      {footer ? <div className="mt-2">{footer}</div> : null}
+      {footer || detailSteps.length > 0 ? (
+        <div className="mt-2 flex items-center gap-2">
+          {footer ? <div className="min-w-0 flex-1">{footer}</div> : <div className="flex-1" />}
+          {detailSteps.length > 0 ? (
+            <div className="flex shrink-0 items-center gap-2">
+              {trailingCounter ? (
+                <span
+                  aria-hidden
+                  className="pointer-events-none invisible select-none font-mono text-[11px] tabular-nums"
+                >
+                  {trailingCounter}
+                </span>
+              ) : null}
+              <ExpandToggle expanded={expanded} onToggle={onToggle} label={toggleLabel} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {expanded && detailSteps.length > 0 ? (
-        <div className="mt-3 max-h-52 overflow-y-auto border-t border-border/30 pt-3 [scrollbar-width:thin]">
+        <div className="mt-3 border-t border-border/30 pt-3">
           <ThinkingStepTree steps={detailSteps} />
         </div>
       ) : null}
@@ -221,7 +231,7 @@ export function ExpandableProgressCard({
   );
 }
 
-/** Animated gradient label for in-flight agent work. */
+/** Label for in-flight agent work. */
 export function ThinkingActiveText({
   children,
   className,
@@ -230,17 +240,13 @@ export function ThinkingActiveText({
   className?: string;
 }) {
   return (
-    <>
-      <style>{THINKING_STYLES}</style>
-      <span
-        className={cn(
-          "thinking-active-text bg-gradient-to-r from-muted-foreground/55 via-foreground to-muted-foreground/55 bg-clip-text font-medium text-transparent",
-          className
-        )}
-      >
-        {children}
-      </span>
-    </>
+    <span className={cn("flex min-w-0 items-center gap-2", className)}>
+      <Loader2Icon
+        className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+        aria-hidden
+      />
+      <span className="min-w-0 truncate font-medium text-foreground">{children}</span>
+    </span>
   );
 }
 
@@ -249,6 +255,7 @@ export function ThinkingProgressPanel({
   ariaLabel = "Progress",
   completeMessage = "Complete",
   runComplete = false,
+  defaultExpanded = false,
   onStop,
   aborting,
 }: {
@@ -256,10 +263,11 @@ export function ThinkingProgressPanel({
   ariaLabel?: string;
   completeMessage?: string;
   runComplete?: boolean;
+  defaultExpanded?: boolean;
   onStop?: () => void;
   aborting?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const { done, total, errored } = useMemo(() => countRootProgress(steps), [steps]);
   const focus = useMemo(() => findActiveFocus(steps), [steps]);
   const allPhasesDone = total > 0 && done === total && !errored;
@@ -279,7 +287,7 @@ export function ThinkingProgressPanel({
         onToggle={() => setExpanded((v) => !v)}
         toggleLabel="extraction"
         summary={
-          <ThinkingActiveText className="min-w-0 truncate text-sm leading-snug">
+          <ThinkingActiveText className="text-sm leading-snug">
             {activeLine}
           </ThinkingActiveText>
         }
@@ -308,6 +316,7 @@ export function ThinkingProgressPanel({
           </div>
         }
         progress={percent}
+        trailingCounter={`${percent}%`}
         detailSteps={steps}
       />
     );
@@ -320,7 +329,7 @@ export function ThinkingProgressPanel({
         aria-live="polite"
         aria-label={ariaLabel}
       >
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-2">
           <ExpandToggle
             expanded={expanded}
             onToggle={() => setExpanded((v) => !v)}
@@ -330,9 +339,26 @@ export function ThinkingProgressPanel({
             <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />
             {completeMessage}
           </p>
+          {onStop ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-7 w-7 shrink-0 p-0 text-muted-foreground hover:text-foreground"
+              disabled={aborting}
+              onClick={onStop}
+              aria-label={aborting ? "Stopping extraction" : "Stop extraction"}
+            >
+              {aborting ? (
+                <Loader2Icon className="size-3.5 animate-spin" />
+              ) : (
+                <SquareIcon className="size-3.5" />
+              )}
+            </Button>
+          ) : null}
         </div>
         {expanded ? (
-          <div className="mt-3 max-h-52 overflow-y-auto border-t border-border/30 pt-3 [scrollbar-width:thin]">
+          <div className="mt-3 border-t border-border/30 pt-3">
             <ThinkingStepTree steps={steps} />
           </div>
         ) : null}
@@ -360,7 +386,7 @@ export function ThinkingProgressPanel({
       onToggle={() => setExpanded((v) => !v)}
       toggleLabel="extraction"
       summary={
-        <ThinkingActiveText className="min-w-0 truncate text-sm leading-snug">
+        <ThinkingActiveText className="text-sm leading-snug">
           {activeLine}
         </ThinkingActiveText>
       }
@@ -389,6 +415,7 @@ export function ThinkingProgressPanel({
         </div>
       }
       progress={percent}
+      trailingCounter={`${percent}%`}
       footer={
         <p className="text-[11px] text-muted-foreground">
           Phase {Math.min(done + 1, total)} of {total}

@@ -2,6 +2,8 @@
  * Centralized environment variable accessors with hard-fail behavior.
  */
 
+import { isLeanFixturePipelineEnabled } from "@/lib/services/fixturePipelineMode.service";
+
 export class MissingEnvError extends Error {
   readonly envVar: string;
   constructor(envVar: string, hint?: string) {
@@ -45,6 +47,7 @@ export function isOpenAiConfigured(): boolean {
  * or =1 to force on. Edge runtime always off.
  */
 export function isHeadlessRescueConfigured(): boolean {
+  if (isLeanFixturePipelineEnabled()) return false;
   const explicit = readTrimmed("HEADLESS_RESCUE_ENABLED");
   if (explicit === "0" || explicit?.toLowerCase() === "false") return false;
   if (explicit === "1" || explicit?.toLowerCase() === "true") return true;

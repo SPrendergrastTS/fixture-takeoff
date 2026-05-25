@@ -155,4 +155,41 @@ describe("fixtureScheduleFieldProvenance", () => {
       fromOem: true,
     });
   });
+
+  it("dedupes synonymous extra fields and overlapping canonical rows in the dialog", () => {
+    const line = {
+      tag: "L3B",
+      manufacturer: "GOTHAM LIGHTING",
+      model: "EVO 40/25 6AR LS MVOLT GZ1",
+      productName: "EVO",
+      extraFields: {
+        Certifications: "ENERGY STAR",
+        certifications: "ENERGY STAR",
+        Dimensions: "6 x 6 inches",
+        dimensions: "6 x 6 inches",
+        Efficacy: "96.15",
+        efficacy: "96.15",
+        Productname: "EVO",
+      },
+      manufacturerEnrichment: {
+        status: "incomplete",
+        confidence: 0.67,
+        filledFields: { productName: "EVO" },
+        filledExtraFields: {
+          Certifications: "ENERGY STAR",
+          Dimensions: "6 x 6 inches",
+          Efficacy: "96.15",
+          Productname: "EVO",
+        },
+      },
+    } as FixtureScheduleLineDraft;
+
+    const entries = fixtureDialogDataEntries(line, line.manufacturerEnrichment);
+    const labels = entries.map((e) => e.label);
+    expect(labels.filter((l) => l === "Certifications")).toHaveLength(1);
+    expect(labels.filter((l) => l === "Dimensions")).toHaveLength(1);
+    expect(labels.filter((l) => l === "Efficacy")).toHaveLength(1);
+    expect(labels.filter((l) => l.toLowerCase() === "productname")).toHaveLength(0);
+    expect(entries.find((e) => e.key === "productName")).toMatchObject({ value: "EVO" });
+  });
 });

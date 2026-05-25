@@ -12,6 +12,7 @@ export {
 
 import type { BrandSearchAnchor } from "@/lib/services/openAiFixtureManufacturerEnrich.service";
 import type { BrandBatchContext } from "@/lib/services/procurementAgent/batchSetup";
+import { assertLegacyFixturePipelineAllowed } from "@/lib/services/fixturePipelineMode.service";
 import { runProcurementAgent } from "@/lib/services/procurementAgent/orchestrator";
 import type { BrandScratchpad } from "@/lib/services/fixtureManufacturerBrandScratchpad.service";
 import {
@@ -41,6 +42,7 @@ export async function runManufacturerLookupAgent(input: {
   batchContext?: BrandBatchContext | null;
   scratchpad?: BrandScratchpad | null;
 }): Promise<ManufacturerLookupAgentResult> {
+  assertLegacyFixturePipelineAllowed();
   const result = await runProcurementAgent(input);
   return {
     line: result.line,

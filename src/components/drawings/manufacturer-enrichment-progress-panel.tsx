@@ -233,15 +233,9 @@ export function ManufacturerEnrichmentProgressPanel({
       onToggle={() => setExpanded((v) => !v)}
       toggleLabel="manufacturer lookup"
       summary={
-        <div className="flex min-w-0 items-center gap-2">
-          <Loader2Icon
-            className="size-3.5 shrink-0 animate-spin text-muted-foreground"
-            aria-hidden
-          />
-          <ThinkingActiveText className="min-w-0 truncate text-sm leading-snug">
-            {activeLine}
-          </ThinkingActiveText>
-        </div>
+        <ThinkingActiveText className="flex-1 text-sm leading-snug">
+          {activeLine}
+        </ThinkingActiveText>
       }
       trailing={
         <div className="flex shrink-0 items-center gap-2">
@@ -267,6 +261,7 @@ export function ManufacturerEnrichmentProgressPanel({
           ) : null}
         </div>
       }
+      trailingCounter={`${completed}/${progress.total}`}
       progress={overall}
       footer={
         summaryParts.length > 0 ? (

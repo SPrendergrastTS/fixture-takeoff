@@ -4,6 +4,7 @@
 
 import { sanitizeReachableSearchUrls } from "@/lib/services/fixtureManufacturerCatalogGrounding.service";
 import {
+  hasManufacturerSpecSheetUrl,
   pickPrimaryDocumentUrl,
   type BrandSearchAnchor,
 } from "@/lib/services/openAiFixtureManufacturerEnrich.service";
@@ -11,6 +12,7 @@ import { runProcurementExtract } from "@/lib/services/procurementAgent/extract";
 import { runProcurementNavigateAction } from "@/lib/services/procurementAgent/navigate";
 import { resolveManufacturerSiteProfile } from "@/lib/services/procurementAgent/router";
 import { observeSuccessfulManufacturerLookup } from "@/lib/services/fixtureAgentMemory.service";
+import { assertLegacyFixturePipelineAllowed } from "@/lib/services/fixturePipelineMode.service";
 import { runProcurementVerify } from "@/lib/services/procurementAgent/verify";
 import { buildProcurementActionQueue } from "@/lib/services/procurementAgent/actionQueue";
 import { tryInlinePeerCascade } from "@/lib/services/procurementAgent/inlinePeerCascade";
@@ -59,10 +61,11 @@ function attemptFromAction(
       durationMs: Date.now() - started,
     };
   }
+  const hasSpec = hasManufacturerSpecSheetUrl(search);
   const primary = pickPrimaryDocumentUrl(search);
   return {
     action,
-    outcome: primary ? "partial" : "no_match",
+    outcome: hasSpec ? "partial" : primary ? "partial" : "no_match",
     confidence: search.confidence,
     productPageUrl: search.productPageUrl,
     specSheetUrl: search.specSheetUrl,
@@ -149,6 +152,7 @@ export async function runProcurementAgent(input: {
   scratchpad?: BrandScratchpad | null;
   drawingUploadId?: string | null;
 }): Promise<ProcurementAgentResult> {
+  assertLegacyFixturePipelineAllowed();
   const profile = await resolveManufacturerSiteProfile({
     site: input.site,
     manufacturerDisplayName: input.line.manufacturer,
@@ -205,7 +209,7 @@ export async function runProcurementAgent(input: {
 
     actions.push(attemptFromAction(action, search, started));
 
-    if (pickPrimaryDocumentUrl(search)) break;
+    if (hasManufacturerSpecSheetUrl(search)) break;
   }
 
   const legacyAttempts = legacyAttemptsFromActions(actions);

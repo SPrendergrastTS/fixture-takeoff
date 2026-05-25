@@ -192,6 +192,33 @@ export type FixtureScheduleMfrEnrichProgress = z.infer<
   typeof fixtureScheduleMfrEnrichProgressSchema
 >;
 
+export const leanSpecSearchFixturePhaseSchema = z.enum([
+  "pending",
+  "searching",
+  "validating",
+  "done",
+  "error",
+]);
+
+export type LeanSpecSearchFixturePhase = z.infer<typeof leanSpecSearchFixturePhaseSchema>;
+
+/** Live spec-searcher progress for the lean pipeline loading UI. */
+export const fixtureScheduleLeanSpecSearchProgressSchema = z.object({
+  tags: z.array(trimmedString.max(80)).max(200),
+  total: z.number().int().min(0).max(200),
+  fixturePhases: z.record(z.string(), leanSpecSearchFixturePhaseSchema).default({}),
+  fixtureDetails: z.record(z.string(), trimmedString.max(200)).optional(),
+  activeTag: trimmedString.max(80).optional(),
+});
+
+export type FixtureScheduleLeanSpecSearchProgress = z.infer<
+  typeof fixtureScheduleLeanSpecSearchProgressSchema
+>;
+
+/** Shown on partial previewJson while spec-searcher is still running. */
+export const LEAN_SPEC_SEARCH_DRAFT_PREVIEW_WARNING =
+  "Draft schedule — spec searcher is still resolving OEM documents.";
+
 /** @deprecated alias */
 export type FixtureScheduleMfrEnrichManifest = FixtureScheduleMfrEnrichProgress;
 
@@ -218,6 +245,22 @@ export function countMfrEnrichActive(progress: FixtureScheduleMfrEnrichProgress)
 export function formatExtractionStepLabel(step: string | null | undefined): string | null {
   if (!step?.trim()) return null;
   const s = step.trim();
+
+  if (s.startsWith("intake:")) {
+    if (s === "intake:classify") return "Classifying uploaded document";
+    if (s === "intake:extract") return "Extracting schedule tables from PDF";
+    if (s === "intake:detect") return "Detecting fixture candidates from tables";
+    if (s === "intake:validate") return "Validating intake handoff package";
+    return "Document intake agent";
+  }
+
+  if (s.startsWith("spec-search:")) {
+    if (s === "spec-search:plan") return "Planning OEM search queries";
+    const tagStep = /^spec-search:resolve:([^:]+)$/.exec(s);
+    if (tagStep) return `Searching OEM specs for ${tagStep[1]}`;
+    if (s === "spec-search:resolve") return "Resolving OEM spec sheets per fixture";
+    return "Spec searcher agent";
+  }
 
   if (s.startsWith("discover:")) {
     if (s === "discover:toc_scan") return "Scanning sheet index / table of contents";
@@ -460,7 +503,7 @@ function buildPhaseSubsteps(
       id: `${prefix}${sub.keyPrefix}`,
       label: sub.label,
       detail:
-        state === "active"
+        state === "active" && !prefix.startsWith("evaluate:")
           ? formatExtractionStepLabel(step) ?? undefined
           : undefined,
       state,
@@ -489,7 +532,9 @@ export function buildExtractionThinkingSteps(
 
   return PIPELINE_THINKING_PHASES.map((phase, index) => {
     let state: ExtractionThinkingStepState = "pending";
-    const phaseDone = completed.has(phase.traceDone);
+    const phaseDone =
+      completed.has(phase.traceDone) &&
+      !(st === "running" && s.startsWith(phase.prefix));
     if (phaseDone) state = "done";
     else if (activeIdx === index) state = "active";
     else if (activeIdx > index) state = "done";
@@ -498,7 +543,10 @@ export function buildExtractionThinkingSteps(
       state === "done" && activeIdx >= 0 && index < activeIdx - 1;
 
     const detail =
-      state === "active" && phase.id !== "read" && phase.id !== "enrich"
+      state === "active" &&
+      phase.id !== "read" &&
+      phase.id !== "enrich" &&
+      phase.id !== "evaluate"
         ? formatExtractionStepLabel(s) ?? undefined
         : undefined;
 
@@ -753,16 +801,256 @@ function buildManufacturerEnrichmentThinkingStep(
   };
 }
 
+/** True when every top-level pipeline phase in the loading card is marked done. */
+export function isExtractionThinkingComplete(
+  steps: ExtractionThinkingStep[],
+  status?: string | null
+): boolean {
+  if (status?.trim() === "succeeded") return true;
+  return steps.length > 0 && steps.every((step) => step.state === "done");
+}
+
+/** True when the run step belongs to the lean intake + spec-searcher pipeline. */
+export function isLeanPipelineExtractionStep(step: string | null | undefined): boolean {
+  const s = step?.trim() ?? "";
+  return s.startsWith("intake:") || s.startsWith("spec-search:");
+}
+
+function isLeanPipelineTrace(completedTraceSteps: Iterable<string> | undefined): boolean {
+  for (const step of completedTraceSteps ?? []) {
+    if (step === "intake" || step === "spec-search") return true;
+  }
+  return false;
+}
+
+const LEAN_INTAKE_SUBSTEPS: PhaseSubstep[] = [
+  { keyPrefix: "classify", label: "Classify uploaded document" },
+  { keyPrefix: "extract", label: "Extract schedule tables" },
+  { keyPrefix: "detect", label: "Detect fixture candidates" },
+  { keyPrefix: "validate", label: "Validate handoff package" },
+];
+
+const LEAN_SPEC_SEARCH_SUBSTEPS: PhaseSubstep[] = [
+  { keyPrefix: "plan", label: "Plan OEM search queries" },
+  { keyPrefix: "resolve", label: "Resolve spec sheets per fixture" },
+];
+
+const LEAN_PIPELINE_PHASES: Array<{
+  id: string;
+  label: string;
+  traceDone: string;
+  prefix: string;
+  substeps: PhaseSubstep[];
+}> = [
+  {
+    id: "intake",
+    label: "Document intake agent",
+    traceDone: "intake",
+    prefix: "intake:",
+    substeps: LEAN_INTAKE_SUBSTEPS,
+  },
+  {
+    id: "spec-search",
+    label: "Spec searcher agent",
+    traceDone: "spec-search",
+    prefix: "spec-search:",
+    substeps: LEAN_SPEC_SEARCH_SUBSTEPS,
+  },
+];
+
+function activeLeanPhaseIndex(step: string, status: string): number {
+  if (status === "queued") return -1;
+  const s = step.trim();
+  if (!s) return 0;
+  if (s === "done:ready") return LEAN_PIPELINE_PHASES.length;
+  for (let i = 0; i < LEAN_PIPELINE_PHASES.length; i++) {
+    if (s.startsWith(LEAN_PIPELINE_PHASES[i]!.prefix)) return i;
+  }
+  return -1;
+}
+
+function leanSpecSearchPhaseLabel(phase: LeanSpecSearchFixturePhase): string {
+  switch (phase) {
+    case "pending":
+      return "Waiting";
+    case "searching":
+      return "Searching OEM web";
+    case "validating":
+      return "Validating model vs spec";
+    case "done":
+      return "Resolved";
+    case "error":
+      return "Not found";
+  }
+}
+
+function leanFixtureThinkingState(
+  tag: string,
+  progress: FixtureScheduleLeanSpecSearchProgress
+): ExtractionThinkingStepState {
+  const phase = progress.fixturePhases[tag] ?? "pending";
+  if (phase === "done") return "done";
+  if (phase === "error") return "error";
+  if (progress.activeTag === tag) return "active";
+  if (phase === "searching" || phase === "validating") return "active";
+  return "pending";
+}
+
+function buildLeanSpecSearchThinkingChildren(
+  progress: FixtureScheduleLeanSpecSearchProgress,
+  pipelineStep: string
+): ExtractionThinkingStep[] {
+  const maxVisible = 12;
+  const children = progress.tags.slice(0, maxVisible).map((tag) => {
+    const phase = progress.fixturePhases[tag] ?? "pending";
+    const isActive = progress.activeTag === tag;
+    const detail =
+      isActive && pipelineStep.includes(tag)
+        ? progress.fixtureDetails?.[tag] ??
+          formatExtractionStepLabel(pipelineStep) ??
+          undefined
+        : progress.fixtureDetails?.[tag];
+
+    return {
+      id: `lean_fixture_${tag}`,
+      label: `${tag} — ${leanSpecSearchPhaseLabel(phase)}`,
+      detail,
+      state: leanFixtureThinkingState(tag, progress),
+      dimmed: phase === "done" || phase === "error" ? true : undefined,
+    };
+  });
+
+  if (progress.tags.length > maxVisible) {
+    children.push({
+      id: "lean_fixture_more",
+      label: `+ ${progress.tags.length - maxVisible} more fixtures`,
+      state: "done",
+      dimmed: true,
+    });
+  }
+
+  return children;
+}
+
+function buildLeanSpecSearchThinkingStep(
+  step: string,
+  status: string,
+  progress: FixtureScheduleLeanSpecSearchProgress,
+  specSearchDone: boolean
+): ExtractionThinkingStep {
+  const inSpecSearch =
+    status === "running" || status === "queued"
+      ? step.startsWith("spec-search:") || activeLeanPhaseIndex(step, status) === 1
+      : false;
+
+  const children =
+    progress.tags.length > 0 && (inSpecSearch || specSearchDone)
+      ? buildLeanSpecSearchThinkingChildren(progress, step)
+      : undefined;
+
+  const doneCount = progress.tags.filter((tag) => {
+    const p = progress.fixturePhases[tag];
+    return p === "done" || p === "error";
+  }).length;
+
+  let state: ExtractionThinkingStepState = "pending";
+  if (specSearchDone) state = "done";
+  else if (inSpecSearch) state = "active";
+
+  return {
+    id: "spec-search",
+    label: "Spec searcher agent",
+    detail:
+      state === "active"
+        ? formatExtractionStepLabel(step) ??
+          `${doneCount}/${progress.total} fixtures searched`
+        : specSearchDone
+          ? `${doneCount}/${progress.total} fixtures processed`
+          : undefined,
+    state,
+    children,
+  };
+}
+
+/** Ordered thinking steps for the lean intake + spec-searcher pipeline. */
+export function buildLeanExtractionThinkingSteps(
+  step: string | null | undefined,
+  status: string | null | undefined,
+  completedTraceSteps?: Iterable<string>,
+  leanSpecSearch?: FixtureScheduleLeanSpecSearchProgress | null
+): ExtractionThinkingStep[] {
+  const st = status?.trim() ?? "";
+  const s = step?.trim() ?? "";
+  const completed = new Set(completedTraceSteps ?? []);
+  const activeIdx = activeLeanPhaseIndex(s, st);
+
+  if (st === "queued") {
+    return LEAN_PIPELINE_PHASES.map((phase) => ({
+      id: phase.id,
+      label: phase.label,
+      state: "pending" as const,
+    }));
+  }
+
+  return LEAN_PIPELINE_PHASES.map((phase, index) => {
+    let state: ExtractionThinkingStepState = "pending";
+    const phaseDone =
+      completed.has(phase.traceDone) &&
+      !(st === "running" && s.startsWith(phase.prefix));
+    if (phaseDone) state = "done";
+    else if (activeIdx === index) state = "active";
+    else if (activeIdx > index) state = "done";
+
+    if (phase.id === "spec-search" && leanSpecSearch?.tags.length) {
+      return buildLeanSpecSearchThinkingStep(
+        s,
+        st,
+        leanSpecSearch,
+        completed.has("spec-search")
+      );
+    }
+
+    const children =
+      phase.substeps.length > 0 && (state === "active" || phaseDone)
+        ? buildPhaseSubsteps(s, phase.prefix, phase.substeps, phaseDone)
+        : undefined;
+
+    return {
+      id: phase.id,
+      label: phase.label,
+      detail:
+        state === "active" ? formatExtractionStepLabel(s) ?? undefined : undefined,
+      state,
+      children,
+    };
+  });
+}
+
 /** Pipeline + manufacturer enrichment as one step list for the loading card. */
 export function buildExtractionLoadingSteps(
   step: string | null | undefined,
   status: string | null | undefined,
   completedTraceSteps?: Iterable<string>,
-  mfrEnrich?: FixtureScheduleMfrEnrichProgress | null
+  mfrEnrich?: FixtureScheduleMfrEnrichProgress | null,
+  leanSpecSearch?: FixtureScheduleLeanSpecSearchProgress | null
 ): ExtractionThinkingStep[] {
   const st = status?.trim() ?? "";
   const s = step?.trim() ?? "";
   const completed = new Set(completedTraceSteps ?? []);
+
+  const leanPipeline =
+    isLeanPipelineExtractionStep(s) ||
+    isLeanPipelineTrace(completed) ||
+    Boolean(leanSpecSearch?.tags.length);
+
+  if (leanPipeline) {
+    return buildLeanExtractionThinkingSteps(
+      step,
+      status,
+      completedTraceSteps,
+      leanSpecSearch
+    );
+  }
 
   const pipeline = buildExtractionThinkingSteps(step, status, completedTraceSteps);
 
@@ -797,22 +1085,27 @@ export function buildExtractionLoadingSteps(
 
 export function parseFixtureSchedulePipelineTrace(traceJson: string | null | undefined): {
   mfrEnrich: FixtureScheduleMfrEnrichProgress | null;
+  leanSpecSearch: FixtureScheduleLeanSpecSearchProgress | null;
   completedTraceSteps: string[];
 } {
   if (!traceJson?.trim()) {
-    return { mfrEnrich: null, completedTraceSteps: [] };
+    return { mfrEnrich: null, leanSpecSearch: null, completedTraceSteps: [] };
   }
   try {
     const parsed = fixtureSchedulePipelineTraceV1Schema.safeParse(JSON.parse(traceJson));
     if (!parsed.success) {
-      return { mfrEnrich: null, completedTraceSteps: [] };
+      return { mfrEnrich: null, leanSpecSearch: null, completedTraceSteps: [] };
     }
     const completedTraceSteps = parsed.data.steps
       .filter((row) => row.ok)
       .map((row) => row.step);
+    const leanParsed = parsed.data.leanSpecSearch
+      ? fixtureScheduleLeanSpecSearchProgressSchema.safeParse(parsed.data.leanSpecSearch)
+      : null;
+    const leanSpecSearch = leanParsed?.success ? leanParsed.data : null;
     const mfr = parsed.data.mfrEnrich;
     if (!mfr?.tags.length) {
-      return { mfrEnrich: null, completedTraceSteps };
+      return { mfrEnrich: null, leanSpecSearch, completedTraceSteps };
     }
     const progress = fixtureScheduleMfrEnrichProgressSchema.safeParse(mfr);
     if (!progress.success) {
@@ -822,12 +1115,13 @@ export function parseFixtureSchedulePipelineTrace(traceJson: string | null | und
           total: mfr.total,
           fixturePhases: {},
         },
+        leanSpecSearch,
         completedTraceSteps,
       };
     }
-    return { mfrEnrich: progress.data, completedTraceSteps };
+    return { mfrEnrich: progress.data, leanSpecSearch, completedTraceSteps };
   } catch {
-    return { mfrEnrich: null, completedTraceSteps: [] };
+    return { mfrEnrich: null, leanSpecSearch: null, completedTraceSteps: [] };
   }
 }
 
@@ -878,6 +1172,8 @@ export const fixtureSchedulePipelineTraceV1Schema = z.object({
   steps: z.array(fixtureSchedulePipelineStepReportSchema).max(40),
   /** Live manufacturer enrichment progress (all fixture + brand phases). */
   mfrEnrich: fixtureScheduleMfrEnrichProgressSchema.optional(),
+  /** Live spec-searcher progress (lean pipeline). */
+  leanSpecSearch: fixtureScheduleLeanSpecSearchProgressSchema.optional(),
 });
 
 export function parseFixtureScheduleMfrEnrichManifest(
@@ -1182,7 +1478,7 @@ export type {
 };
 
 export const uploadDrawingSchema = z.object({
-  label: trimmedString.optional(),
+  label: trimmedString.nullable().optional(),
 });
 
 export const fixtureScheduleReviewSortModeSchema = z.enum([
@@ -1650,20 +1946,43 @@ function mergeExtraFields(
 }
 
 /** Warnings worth showing in the review UI (errors, gaps, data problems — not success notes). */
+/** Shown on partial previewJson while enrichment / finalization is still running. */
+export const FIXTURE_SCHEDULE_DRAFT_PREVIEW_WARNING =
+  "Draft schedule — manufacturer verification and final cleanup still in progress.";
+
+export function isFixtureScheduleDraftPreview(warnings: string[] | undefined): boolean {
+  return Boolean(
+    warnings?.includes(FIXTURE_SCHEDULE_DRAFT_PREVIEW_WARNING) ||
+      warnings?.includes(LEAN_SPEC_SEARCH_DRAFT_PREVIEW_WARNING)
+  );
+}
+
 export function filterFixtureScheduleIssueWarnings(warnings: string[]): string[] {
-  return warnings.filter((w) => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const w of warnings) {
     const s = w.trim();
-    if (!s) return false;
-    if (s.startsWith("Column mapping:")) return false;
-    if (s.startsWith("AI takeoff from ") && s.includes("Verify tags")) return false;
-    if (s.startsWith("Manufacturer web enrichment verified")) return false;
-    if (s.startsWith("Manufacturer web enrichment could not verify")) return false;
-    if (s.startsWith("Manufacturer web enrichment skipped")) return false;
-    if (/^Filtered out \d+ non-fixture/.test(s)) return false;
-    if (s.includes("additional filter notes omitted")) return false;
-    if (/^Removed (non-lighting|section header|header-like|weak) row/.test(s)) return false;
-    return true;
-  });
+    if (!s || seen.has(s)) continue;
+    if (s.startsWith("Column mapping:")) continue;
+    if (s.startsWith("AI takeoff from ") && s.includes("Verify tags")) continue;
+    if (s.startsWith("Manufacturer web enrichment verified")) continue;
+    if (s.startsWith("Manufacturer web enrichment could not verify")) continue;
+    if (s.startsWith("Manufacturer web enrichment skipped")) continue;
+    if (s.startsWith("Manufacturer web enrichment will try to fill")) continue;
+    if (/^Resolved official websites for \d+ of \d+/.test(s)) continue;
+    if (/^Cross-fixture rescue upgraded \d+ fixture/.test(s)) continue;
+    if (/^Filled \d+ empty spec field\(s\) from manufacturer pages/.test(s)) continue;
+    if (/^Consolidated \d+ duplicate extra-field column/.test(s)) continue;
+    if (/^Filtered out \d+ non-fixture/.test(s)) continue;
+    if (s.includes("additional filter notes omitted")) continue;
+    if (/^Removed (non-lighting|section header|header-like|weak) row/.test(s)) continue;
+    if (s === FIXTURE_SCHEDULE_DRAFT_PREVIEW_WARNING) continue;
+    if (s === LEAN_SPEC_SEARCH_DRAFT_PREVIEW_WARNING) continue;
+    if (s.startsWith("Lean fixture pipeline active")) continue;
+    seen.add(s);
+    out.push(s);
+  }
+  return out;
 }
 
 export function formatColumnMappingSummary(mapping?: Record<string, string>): string | null {
