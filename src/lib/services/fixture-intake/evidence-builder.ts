@@ -1,4 +1,4 @@
-import type { FixtureEvidence } from "@/lib/services/fixture-intake/types";
+import type { FixtureEvidence, NormalizedHighlight } from "@/lib/services/fixture-intake/types";
 
 export type EvidenceInput = {
   field: string;
@@ -12,6 +12,7 @@ export type EvidenceInput = {
   cell?: string;
   evidenceText: string;
   confidence: number;
+  highlight?: NormalizedHighlight;
 };
 
 export function buildEvidence(input: EvidenceInput): FixtureEvidence {
@@ -27,6 +28,7 @@ export function buildEvidence(input: EvidenceInput): FixtureEvidence {
     cell: input.cell,
     evidenceText: input.evidenceText.trim().slice(0, 500),
     confidence: clampConfidence(input.confidence),
+    ...(input.highlight ? { highlight: input.highlight } : {}),
   };
 }
 

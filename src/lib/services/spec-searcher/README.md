@@ -63,16 +63,13 @@ Per fixture (defaults in `DEFAULT_SPEC_SEARCH_OPTIONS`):
 
 ## Web search provider
 
-Implement `WebSearchProvider`:
+Implement `WebSearchProvider` or use the built-in tiered flow:
 
-```typescript
-interface WebSearchProvider {
-  name: string;
-  searchWeb(query: string): Promise<SearchResult[]>;
-}
-```
+1. **Deterministic OEM search** (sitemap, site search, catalog-compact PDF guesses) — always runs first via `createDeterministicWebSearchProvider`.
+2. **OpenAI `web_search_preview` fallback** — runs when deterministic search returns no URLs or all fetches fail (`useOpenAiWebSearchFallback: true`, requires `OPENAI_API_KEY`).
+3. **LLM browse spec rescue** — when a product page is known but no PDF was fetched, `resolveSpecSheetViaLlmBrowse` runs targeted `site:` searches and verifies citation URLs.
 
-Stub included. TODO providers: Tavily, SerpAPI, Bing, Google PSE, Firecrawl.
+Stub included for tests. Optional external providers: Tavily, SerpAPI, Bing, Google PSE, Firecrawl.
 
 ## Caching
 

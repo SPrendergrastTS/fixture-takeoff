@@ -11,6 +11,7 @@ import {
 
 import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/ui/error-state";
 import { cn } from "@/lib/utils";
 import type {
   ExtractionThinkingStep,
@@ -368,12 +369,13 @@ export function ThinkingProgressPanel({
 
   if (errored) {
     return (
-      <div
-        className="rounded-lg border border-border/40 bg-card/40 px-4 py-3"
-        aria-live="polite"
-        aria-label={ariaLabel}
-      >
-        <p className="text-sm text-destructive">Step failed — retry or check the run log.</p>
+      <div aria-live="polite" aria-label={ariaLabel}>
+        <ErrorState
+          variant="inline"
+          title="Step failed"
+          description="Retry or check the run log."
+          actions={[]}
+        />
       </div>
     );
   }

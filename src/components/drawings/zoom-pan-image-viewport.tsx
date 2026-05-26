@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { MinusIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
+import { Loader2Icon, MinusIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -26,6 +26,7 @@ export function ZoomPanImageViewport({
   className,
   showControls = true,
   showHint = false,
+  overlay,
   onError,
 }: {
   src: string;
@@ -33,14 +34,18 @@ export function ZoomPanImageViewport({
   className?: string;
   showControls?: boolean;
   showHint?: boolean;
+  overlay?: React.ReactNode;
   onError?: () => void;
 }) {
   const containerRef = React.useRef<HTMLDivElement>(null);
   const resizeObserverRef = React.useRef<ResizeObserver | null>(null);
   const [fit, setFit] = React.useState<FitState>({ scale: 1, x: 0, y: 0 });
+  const [imageSize, setImageSize] = React.useState({ w: 0, h: 0 });
   const [userScale, setUserScale] = React.useState(1);
   const [userPan, setUserPan] = React.useState({ x: 0, y: 0 });
   const [dragging, setDragging] = React.useState(false);
+  const [isLoading, setIsLoading] = React.useState(true);
+  const [hasError, setHasError] = React.useState(false);
   const dragStart = React.useRef({ x: 0, y: 0, panX: 0, panY: 0 });
 
   const totalScale = fit.scale * userScale;
@@ -94,6 +99,9 @@ export function ZoomPanImageViewport({
   React.useEffect(() => {
     setUserScale(1);
     setUserPan({ x: 0, y: 0 });
+    setImageSize({ w: 0, h: 0 });
+    setIsLoading(true);
+    setHasError(false);
   }, [src]);
 
   React.useEffect(() => {
@@ -118,6 +126,9 @@ export function ZoomPanImageViewport({
     const container = containerRef.current;
     if (!container) return;
     const img = event.currentTarget;
+    setIsLoading(false);
+    setHasError(false);
+    setImageSize({ w: img.naturalWidth, h: img.naturalHeight });
     computeFit(img, container);
 
     resizeObserverRef.current?.disconnect();
@@ -125,6 +136,12 @@ export function ZoomPanImageViewport({
       resizeObserverRef.current = new ResizeObserver(() => computeFit(img, container));
       resizeObserverRef.current.observe(container);
     }
+  }
+
+  function onImageError() {
+    setIsLoading(false);
+    setHasError(true);
+    onError?.();
   }
 
   function onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
@@ -160,7 +177,7 @@ export function ZoomPanImageViewport({
       ref={containerRef}
       className={cn(
         "relative h-full w-full touch-none overflow-hidden select-none",
-        dragging ? "cursor-grabbing" : "cursor-grab",
+        dragging ? "cursor-grabbing" : hasError ? "cursor-default" : isLoading ? "cursor-wait" : "cursor-grab",
         className
       )}
       onPointerDown={onPointerDown}
@@ -169,21 +186,51 @@ export function ZoomPanImageViewport({
       onPointerCancel={onPointerUp}
       onDoubleClick={resetView}
     >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={src}
-        alt={alt}
-        draggable={false}
-        onLoad={onImageLoad}
-        onError={onError}
-        className="pointer-events-none absolute top-0 left-0 max-h-none max-w-none"
+      {isLoading ? (
+        <div
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-muted/30"
+          aria-live="polite"
+          aria-busy="true"
+        >
+          <Loader2Icon className="size-6 animate-spin text-muted-foreground" />
+          <p className="text-xs text-muted-foreground">Loading preview…</p>
+        </div>
+      ) : null}
+
+      {hasError ? (
+        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 px-4 text-center">
+          <p className="text-sm text-foreground/90">Could not load preview image.</p>
+          <p className="text-xs text-muted-foreground">Try closing and reopening, or open the OEM link directly.</p>
+        </div>
+      ) : null}
+
+      <div
+        className="absolute top-0 left-0"
         style={{
+          width: imageSize.w || undefined,
+          height: imageSize.h || undefined,
           transform: `translate(${fit.x + userPan.x}px, ${fit.y + userPan.y}px) scale(${totalScale})`,
           transformOrigin: "0 0",
         }}
-      />
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={src}
+          alt={alt}
+          draggable={false}
+          onLoad={onImageLoad}
+          onError={onImageError}
+          className={cn(
+            "pointer-events-none block max-h-none max-w-none transition-opacity duration-150",
+            isLoading || hasError ? "opacity-0" : "opacity-100"
+          )}
+          width={imageSize.w || undefined}
+          height={imageSize.h || undefined}
+        />
+        {overlay ? <div className="pointer-events-none absolute inset-0">{overlay}</div> : null}
+      </div>
 
-      {showControls ? (
+      {showControls && !isLoading && !hasError ? (
         <div className="pointer-events-none absolute right-2 bottom-2 flex items-center gap-1">
           <div
             className="pointer-events-auto flex items-center gap-0.5 rounded-md border bg-background/90 p-0.5 shadow-sm backdrop-blur-sm"

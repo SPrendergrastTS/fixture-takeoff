@@ -22,6 +22,7 @@ import {
 import type { DocumentExtractionPlan } from "@/schemas/fixtureScheduleAgent";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/ui/error-state";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -465,15 +466,20 @@ export function FixtureScheduleReviewTable({
   return (
     <div className="flex flex-col gap-3">
       {lines.some((l) => !l.tag.trim()) ? (
-        <p className="text-sm text-destructive">
-          Some rows are missing a fixture type (TYPE column). Fill types before saving or retry
-          extraction.
-        </p>
+        <ErrorState
+          variant="inline"
+          title="Missing fixture types"
+          description="Some rows are missing a fixture type (TYPE column). Fill types before saving or retry extraction."
+          actions={[]}
+        />
       ) : null}
       {duplicateTags.size > 0 ? (
-        <p className="text-sm text-destructive">
-          Duplicate types: {[...duplicateTags].join(", ")}. Merge or edit before saving.
-        </p>
+        <ErrorState
+          variant="inline"
+          title="Duplicate types"
+          description={`Duplicate types: ${[...duplicateTags].join(", ")}. Merge or edit before saving.`}
+          actions={[]}
+        />
       ) : null}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="relative max-w-sm flex-1">

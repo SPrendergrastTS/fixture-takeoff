@@ -5,6 +5,8 @@
 
 import {
   coerceManufacturerSearchDocumentUrls,
+  catalogCompactKey,
+  catalogMatchVariants,
   discoverSpecSheetPdfUrlFromHtml,
   fetchDocumentWithCap,
   fetchHtmlWithCap,
@@ -15,6 +17,7 @@ import {
   peerlessScheduleFamilyTokens,
   normalizeManufacturerCatalogUrl,
   normalizeManufacturerKey,
+  isManufacturerSearchResultsUrl,
   oemProductUrlPlausible,
   scheduleModelConfigTokens,
   safeHttpsUrl,
@@ -112,8 +115,11 @@ export function scoreProductUrlForTokens(
     }
   }
   if (/\/products?\//i.test(lower)) score += 2;
+  if (/\/product-ranges\//i.test(lower)) score += 4;
+  if (/\/downloads\/specs\//i.test(lower)) score += 6;
   if (/\/configure(?:\/|$)/i.test(lower)) score += 2;
   if (/\.pdf(?:\?|#|$)/i.test(lower)) score += 8;
+  if (isManufacturerSearchResultsUrl(url)) score -= 40;
   return score;
 }
 
@@ -137,7 +143,9 @@ export function extractProductLinksFromHtml(
     if (!resolved) continue;
     const host = hostnameFromUrl(resolved);
     if (!host || !isAllowedManufacturerHost(host, allowedDomains)) continue;
-    if (!/\/products?\/|\/configure|\.pdf/i.test(resolved)) continue;
+    if (!/\/products?\/|\/product-ranges\/|\/downloads\/|\/configure|\.pdf/i.test(resolved)) {
+      continue;
+    }
     out.add(resolved);
   }
   return [...out];
@@ -195,6 +203,84 @@ export function pruliteProductSlugsFromModel(model: string): string[] {
   if (/^MWR\b/.test(upper)) slugs.push("mwr");
   if (/^BIO-LIN\b/.test(upper)) slugs.push("bio-lin");
   return [...new Set(slugs)];
+}
+
+/** Known designlightprojects.co.uk product-range slugs from schedule text. */
+export function lightProjectsProductSlugsFromContext(
+  productName?: string | null,
+  model?: string | null
+): string[] {
+  const context = `${productName ?? ""} ${model ?? ""}`.toLowerCase();
+  const slugs: string[] = [];
+  if (/mini\s*spot|minispot|led\s*star\s*mini/i.test(context)) {
+    slugs.push("light-projects-mini-spot");
+  }
+  if (/spot\s*big|spotbig/i.test(context)) {
+    slugs.push("light-projects-spot-big");
+  }
+  if (/flood/i.test(context)) {
+    slugs.push("light-projects-floodlight");
+  }
+  if (/led\s*star/i.test(context) && slugs.length === 0) {
+    slugs.push("light-projects-mini-spot", "light-projects-spot-big");
+  }
+  return [...new Set(slugs)];
+}
+
+/** Direct designlightprojects.co.uk URLs — ranked without fetch (site often blocks www). */
+export function lightProjectsDirectUrlGuesses(
+  productName?: string | null,
+  model?: string | null
+): string[] {
+  const origin = "https://designlightprojects.co.uk";
+  const out = new Set<string>();
+  for (const slug of lightProjectsProductSlugsFromContext(productName, model)) {
+    out.add(`${origin}/product-ranges/light-projects/${slug}/`);
+  }
+  if (model?.trim()) {
+    const compact = catalogCompactKey(model).toLowerCase();
+    if (compact.length >= 8) {
+      out.add(`${origin}/downloads/specs/${compact}.pdf`);
+      if (compact.length > 12) {
+        out.add(`${origin}/downloads/specs/${compact.slice(0, 12)}.pdf`);
+      }
+    }
+    for (const variant of catalogMatchVariants(model)) {
+      const key = variant.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+      if (key.length >= 8) out.add(`${origin}/downloads/specs/${key}.pdf`);
+    }
+  }
+  const context = `${productName ?? ""} ${model ?? ""}`.toLowerCase();
+  if (/mini\s*spot|minispot|led\s*star\s*mini/i.test(context)) {
+    out.add(`${origin}/downloads/specs/lp-ms-12.pdf`);
+  }
+  if (/mini\s*spot|minispot|led\s*star/i.test(context) && /\b45008/.test(catalogCompactKey(model ?? ""))) {
+    out.add(`${origin}/downloads/specs/45008030-927-70-1.pdf`);
+    out.add(`${origin}/downloads/specs/LEDStar1_Spot-.pdf`);
+    out.add(`${origin}/downloads/specs/ledstar1_spot-.pdf`);
+  }
+  if (/spot\s*big|spotbig/i.test(context)) {
+    out.add(`${origin}/downloads/specs/lp-sb-12.pdf`);
+  }
+  return [...out];
+}
+
+function genericSpecPdfGuesses(host: string, model: string): string[] {
+  const compact = catalogCompactKey(model).toLowerCase();
+  if (compact.length < 8) return [];
+  const origin = `https://${normalizeHost(host)}`;
+  return [
+    `${origin}/downloads/specs/${compact}.pdf`,
+    `${origin}/specs/${compact}.pdf`,
+    `${origin}/downloads/${compact}.pdf`,
+  ];
+}
+
+function slugProbePaths(host: string, slug: string): string[] {
+  if (host === "designlightprojects.co.uk") {
+    return [`/product-ranges/light-projects/${slug}/`, `/product-ranges/${slug}/`];
+  }
+  return [`/products/${slug}`, `/product/${slug}/`, `/product/${slug}`];
 }
 
 function collectSearchTokens(
@@ -409,6 +495,19 @@ export async function rankManufacturerProductUrlCandidates(
     ranked.set(url, Math.max(ranked.get(url) ?? 0, score));
   };
 
+  if (normalizeHost(site.officialDomain) === "designlightprojects.co.uk") {
+    for (const url of lightProjectsDirectUrlGuesses(productName, model)) {
+      rank(url, scoreProductUrlForTokens(url, tokens, productName) + 22);
+    }
+  }
+  if (model.trim()) {
+    for (const domain of allowed) {
+      for (const url of genericSpecPdfGuesses(normalizeHost(domain), model)) {
+        rank(url, scoreProductUrlForTokens(url, tokens, productName) + 10);
+      }
+    }
+  }
+
   for (const domain of allowed) {
     const host = normalizeHost(domain);
     if (fetches < MAX_FETCH_ATTEMPTS) {
@@ -448,15 +547,44 @@ export async function rankManufacturerProductUrlCandidates(
         slugCandidates.add(slug);
       }
     }
+    if (host === "designlightprojects.co.uk") {
+      for (const slug of lightProjectsProductSlugsFromContext(productName, model)) {
+        slugCandidates.add(slug);
+      }
+    }
     for (const slug of slugCandidates) {
-      for (const path of [`/products/${slug}`, `/product/${slug}/`, `/product/${slug}`]) {
+      const knownLightProjectsSlug =
+        host === "designlightprojects.co.uk" &&
+        lightProjectsProductSlugsFromContext(productName, model).includes(slug);
+      for (const path of slugProbePaths(host, slug)) {
+        for (const baseHost of [...new Set([host, `www.${host}`])]) {
+          const guessed = `https://${baseHost}${path}`;
+          if (knownLightProjectsSlug) {
+            rank(guessed, scoreProductUrlForTokens(guessed, tokens, productName) + 18);
+          }
+        }
         if (fetches >= MAX_FETCH_ATTEMPTS) break;
         fetches++;
         try {
-          const url = `https://www.${host}${path}`;
-          const { html, finalUrl } = await fetchHtmlWithCap(url);
-          if (html.length > 400 && !/\b404\b|not found/i.test(html.slice(0, 2000))) {
-            rank(finalUrl, scoreProductUrlForTokens(finalUrl, tokens, productName) + 5);
+          let rankedFromFetch = false;
+          for (const baseHost of [host, `www.${host}`]) {
+            const url = `https://${baseHost}${path}`;
+            try {
+              const { html, finalUrl } = await fetchHtmlWithCap(url);
+              if (html.length > 400 && !/\b404\b|not found/i.test(html.slice(0, 2000))) {
+                rank(finalUrl, scoreProductUrlForTokens(finalUrl, tokens, productName) + 5);
+                rankedFromFetch = true;
+                break;
+              }
+            } catch {
+              continue;
+            }
+          }
+          if (!rankedFromFetch && knownLightProjectsSlug) {
+            rank(
+              `https://${host}${path}`,
+              scoreProductUrlForTokens(`https://${host}${path}`, tokens, productName) + 12
+            );
           }
         } catch {
           continue;
@@ -476,10 +604,13 @@ export async function rankManufacturerProductUrlCandidates(
       );
       if (aFamily !== bFamily) return aFamily ? -1 : 1;
     }
+    const aSearch = isManufacturerSearchResultsUrl(a[0]);
+    const bSearch = isManufacturerSearchResultsUrl(b[0]);
+    if (aSearch !== bSearch) return aSearch ? 1 : -1;
     return b[1] - a[1];
   });
 
-  return sorted.map(([url]) => url);
+  return sorted.map(([url]) => url).filter((url) => !isManufacturerSearchResultsUrl(url));
 }
 
 /**
@@ -527,6 +658,17 @@ export async function deterministicManufacturerProductSearch(
       continue;
     }
     if (fetched.kind === "html") {
+      if (isManufacturerSearchResultsUrl(finalUrl)) {
+        const links = extractProductLinksFromHtml(fetched.html, finalUrl, allowed).sort(
+          (a, b) =>
+            scoreProductUrlForTokens(b, tokens, productName) -
+            scoreProductUrlForTokens(a, tokens, productName)
+        );
+        for (const link of links.slice(0, 3)) {
+          productCandidates.push(link);
+        }
+        continue;
+      }
       productCandidates.push(finalUrl);
       if (productCandidates.length >= MAX_PRODUCT_PAGE_CANDIDATES) break;
     }

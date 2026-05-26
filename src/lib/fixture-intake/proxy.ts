@@ -7,6 +7,11 @@ export function fixtureIntakeBaseUrls() {
   return configured ? [configured] : DEFAULT_BASE_URLS;
 }
 
+/** True when an external Python intake API URL is explicitly configured. */
+export function isRemoteFixtureIntakeConfigured(): boolean {
+  return Boolean(process.env.FIXTURE_INTAKE_API_BASE_URL?.trim());
+}
+
 export async function fetchFixtureIntake(path: string, init?: RequestInit) {
   let lastError: unknown;
 

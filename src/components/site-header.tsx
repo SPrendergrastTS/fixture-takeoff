@@ -15,10 +15,17 @@ import {
 } from "@/components/ui/breadcrumb"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 
+function pageTitle(pathname: string) {
+  if (/^\/[^/]+\/review$/.test(pathname)) return "Review schedule"
+  if (pathname === "/settings") return "Settings"
+  if (pathname === "/intake") return "Intake MVP"
+  return "Uploads"
+}
+
 export function SiteHeader() {
   const pathname = usePathname()
   const onReview = /^\/[^/]+\/review$/.test(pathname)
-  const title = onReview ? "Review schedule" : "Uploads"
+  const title = pageTitle(pathname)
 
   return (
     <header className="flex h-(--header-height) shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">

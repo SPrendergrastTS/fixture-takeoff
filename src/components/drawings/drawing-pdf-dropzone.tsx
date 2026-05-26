@@ -4,6 +4,7 @@ import * as React from "react";
 import { FileTextIcon, PencilIcon, Trash2Icon, UploadIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/ui/error-state";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
@@ -225,7 +226,9 @@ export function DrawingPdfDropzone({
         </div>
       </div>
 
-      {error ? <p className="text-xs text-destructive">{error}</p> : null}
+      {error ? (
+        <ErrorState variant="inline" title="Upload failed" description={error} actions={[]} />
+      ) : null}
     </section>
   );
 }

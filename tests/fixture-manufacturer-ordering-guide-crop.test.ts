@@ -25,4 +25,68 @@ describe("ordering guide crop", () => {
     expect(rect!.y + rect!.height).toBeLessThan(300);
     expect(rect!.width * rect!.height).toBeLessThan(pageWidth * pageHeight * 0.35);
   });
+
+  it("anchors on EXAMPLE SPECIFICATION instead of factory fitted options", () => {
+    const pageWidth = 612;
+    const pageHeight = 792;
+    const items: PdfTextItem[] = [
+      { str: "EXAMPLE SPECIFICATION", x: 40, y: 220, width: 160, height: 12 },
+      { str: "CABLE TYPE", x: 48, y: 248, width: 72, height: 10 },
+      { str: "0", x: 48, y: 264, width: 10, height: 10 },
+      { str: "BEAM", x: 160, y: 248, width: 40, height: 10 },
+      { str: "30", x: 160, y: 264, width: 16, height: 10 },
+      { str: "FACTORY FITTED OPTIONS", x: 40, y: 520, width: 180, height: 12 },
+      { str: "Tree Strap", x: 48, y: 540, width: 72, height: 10 },
+    ];
+
+    const rect = detectOrderingGuideViewportRect(items, pageWidth, pageHeight);
+    expect(rect).not.toBeNull();
+    expect(rect!.y).toBeLessThan(260);
+    expect(rect!.y + rect!.height).toBeLessThan(420);
+  });
+
+  it("crops EXAMPLE SPECIFICATION through segment tables", () => {
+    const pageWidth = 612;
+    const pageHeight = 792;
+    const items: PdfTextItem[] = [
+      { str: "Technical Details", x: 40, y: 60, width: 100, height: 10 },
+      { str: "EXAMPLE SPECIFICATION", x: 40, y: 220, width: 160, height: 12 },
+      { str: "CABLE TYPE", x: 48, y: 260, width: 72, height: 10 },
+      { str: "BEAM", x: 220, y: 260, width: 40, height: 10 },
+      { str: "FINISH", x: 320, y: 260, width: 40, height: 10 },
+      { str: "0", x: 48, y: 276, width: 10, height: 10 },
+      { str: "30", x: 220, y: 276, width: 16, height: 10 },
+      { str: "2", x: 320, y: 276, width: 10, height: 10 },
+      { str: "SPOTLIGHT LED POWER", x: 40, y: 520, width: 140, height: 12 },
+    ];
+
+    const rect = detectOrderingGuideViewportRect(items, pageWidth, pageHeight);
+    expect(rect).not.toBeNull();
+    expect(rect!.y).toBeLessThan(230);
+    expect(rect!.y + rect!.height).toBeLessThan(400);
+    expect(rect!.y + rect!.height).toBeGreaterThan(280);
+  });
+
+  it("anchors on EXAMPLE SPECIFICATION, not PRODUCT CODE higher on the page", () => {
+    const pageWidth = 612;
+    const pageHeight = 792;
+    const items: PdfTextItem[] = [
+      { str: "Product code example 45008000 - 0 - 927 - 30 - 2", x: 40, y: 72, width: 260, height: 10 },
+      { str: "Technical Details", x: 40, y: 120, width: 100, height: 10 },
+      { str: "EXAMPLE SPECIFICATION", x: 40, y: 220, width: 160, height: 12 },
+      { str: "CABLE TYPE", x: 48, y: 260, width: 72, height: 10 },
+      { str: "BEAM", x: 220, y: 260, width: 40, height: 10 },
+      { str: "FINISH", x: 320, y: 260, width: 40, height: 10 },
+      { str: "0", x: 48, y: 276, width: 10, height: 10 },
+      { str: "30", x: 220, y: 276, width: 16, height: 10 },
+      { str: "2", x: 320, y: 276, width: 10, height: 10 },
+      { str: "SPOTLIGHT LED POWER", x: 40, y: 520, width: 140, height: 12 },
+    ];
+
+    const rect = detectOrderingGuideViewportRect(items, pageWidth, pageHeight);
+    expect(rect).not.toBeNull();
+    expect(rect!.y).toBeGreaterThan(200);
+    expect(rect!.y).toBeLessThan(230);
+    expect(rect!.y + rect!.height).toBeLessThan(400);
+  });
 });

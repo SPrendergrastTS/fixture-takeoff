@@ -26,6 +26,7 @@ import {
   isLikelySpecDocumentUrl,
   coerceManufacturerSearchDocumentUrls,
   normalizeAcuityBrandsCatalogUrl,
+  normalizeWeEfSpecSheetPdfUrl,
   matchScheduleConfigTokensOnDocument,
   scheduleModelConfigTokens,
   scheduleModelHasPlaceholder,
@@ -732,6 +733,38 @@ describe("schedule spec gaps after manufacturer fill", () => {
     expect(url).toBe(
       "https://api.we-ef.com/v3/public/luminaires/flc220-led/pdf/flc220-led.pdf?locale=en-US"
     );
+  });
+
+  it("normalizes WE-EF locale-only PDF paths to downloadable family spec PDFs", () => {
+    const normalized = normalizeWeEfSpecSheetPdfUrl(
+      "https://api.we-ef.com/v3/public/luminaires/flc230-led-[gp]/pdf/en"
+    );
+    expect(normalized).toContain("/luminaires/flc230-led");
+    expect(normalized).toContain(".pdf?locale=en-US");
+  });
+
+  it("adds locale=en-US to WE-EF family PDF URLs missing query params", () => {
+    const normalized = normalizeWeEfSpecSheetPdfUrl(
+      "https://api.we-ef.com/v3/public/luminaires/flc220-led/pdf/flc220-led.pdf"
+    );
+    expect(normalized).toBe(
+      "https://api.we-ef.com/v3/public/luminaires/flc220-led/pdf/flc220-led.pdf?locale=en-US"
+    );
+  });
+
+  it("prefers downloadable WE-EF PDF URLs over locale-only /pdf/en paths", () => {
+    const html = `
+      {"pdf":"https://api.we-ef.com/v3/public/luminaires/flc230-led-[gp]/pdf/en"}
+      "familyPdf":"https://api.we-ef.com/v3/public/luminaires/flc230-led-[gp]/pdf/flc230-led-[gp].pdf?locale=en-US"}
+    `;
+    const url = discoverSpecSheetPdfUrlFromHtml(
+      html,
+      "https://we-ef.com/us/products/projectors/flc230-led-[gp]",
+      ["we-ef.com"]
+    );
+    expect(url).toContain("flc230-led");
+    expect(url).toContain(".pdf");
+    expect(url).not.toMatch(/\/pdf\/en(?:\?|$)/);
   });
 
   it("discovers spec sheet at extensionless URL via /datasheet/ path word (Linea Light style)", () => {

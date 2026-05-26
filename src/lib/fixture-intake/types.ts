@@ -9,10 +9,18 @@ export type FixtureStatus =
 export type IntakeDocument = {
   id: string;
   filename: string;
+  projectName?: string | null;
   contentType: string | null;
   documentType: string;
   status: string;
   classificationReason: string | null;
+};
+
+export type EvidenceHighlight = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 };
 
 export type EvidenceItem = {
@@ -27,6 +35,7 @@ export type EvidenceItem = {
   column: string | null;
   inferred: boolean;
   extractor: string;
+  highlight?: EvidenceHighlight | null;
 };
 
 export type FixtureSeed = {

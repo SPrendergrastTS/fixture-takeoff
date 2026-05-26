@@ -25,7 +25,7 @@ export default async function DrawingReviewPage({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-6 p-4 md:p-6">
+    <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4 md:p-6">
       <DrawingReviewClient
         drawingUploadId={upload.id}
         fileName={upload.label ?? upload.originalFileName}

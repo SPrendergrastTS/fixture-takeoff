@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { planSearchQueries, modelMutations } from "@/lib/services/spec-searcher/query-planner";
 import { resolveManufacturer } from "@/lib/services/spec-searcher/manufacturer-resolver";
 import { rankSearchResults } from "@/lib/services/spec-searcher/result-ranker";
+import { buildResolvedFixture } from "@/lib/services/spec-searcher/resolution-builder";
 import { validateModelAgainstOrderingGuide } from "@/lib/services/spec-searcher/model-validator";
 import { runSpecSearcher } from "@/lib/services/spec-searcher/searcher-agent";
 import { StubWebSearchProvider } from "@/lib/services/spec-searcher/web-search-provider";
@@ -90,7 +91,85 @@ describe("spec searcher agent", () => {
     });
 
     expect(validation.unresolvedPlaceholders.some((p) => p.segment === "Mounting")).toBe(true);
+    expect(validation.unresolvedPlaceholders.find((p) => p.segment === "Mounting")?.allowedValues).toEqual([
+      "REC",
+      "SURF",
+    ]);
     expect(validation.finalTokens.join(" ")).toContain(formatUnresolvedPlaceholder("Mounting"));
+  });
+
+  it("includes spec sheet segment evidence on resolved fixtures", () => {
+    const validation = validateModelAgainstOrderingGuide({
+      fixture: { fixtureId: "1", modelNumberRaw: "CPX 2X4 ALO8" },
+      guide: {
+        segments: [
+          {
+            name: "Size",
+            position: 0,
+            allowedValues: ["2X4", "2X2"],
+            required: true,
+            evidence: "Size column",
+          },
+        ],
+      },
+      sourceText: "CPX 2X4 ALO8 ordering guide Size 2X4",
+    });
+
+    const resolved = buildResolvedFixture({
+      fixture: { fixtureId: "1", modelNumberRaw: "CPX 2X4 ALO8" },
+      manufacturer: "Lithonia",
+      validation,
+      evidence: [],
+      searchAttempts: [],
+      rejectedSources: [],
+      officialSource: true,
+    });
+
+    expect(resolved.specSheetSegments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ segment: "Size", token: "2X4", status: "confirmed" }),
+      ])
+    );
+  });
+
+  it("resolves CRI from schedule technicalAttributes when model token is absent", () => {
+    const validation = validateModelAgainstOrderingGuide({
+      fixture: {
+        fixtureId: "1",
+        modelNumberRaw: "BPR 2X4",
+        technicalAttributes: {
+          cri: "80",
+          colorTemp: "4000K",
+        },
+      },
+      guide: {
+        segments: [
+          {
+            name: "CRI",
+            position: 0,
+            allowedValues: ["80CRI", "90CRI"],
+            required: true,
+            evidence: "CRI column",
+          },
+          {
+            name: "Color Temperature",
+            position: 1,
+            allowedValues: ["35K", "40K"],
+            required: true,
+            evidence: "Color temp column",
+          },
+        ],
+      },
+      sourceText: "BPR 2X4 ordering guide 80CRI 40K",
+    });
+
+    expect(validation.segments.find((segment) => segment.segment === "CRI")?.resolvedToken).toBe(
+      "80CRI"
+    );
+    expect(
+      validation.segments.find((segment) => segment.segment === "Color Temperature")?.resolvedToken
+    ).toBe("40K");
+    expect(validation.unresolvedPlaceholders).toHaveLength(0);
   });
 
   it("runs batch search with stub provider and canned PDF source", async () => {

@@ -138,6 +138,21 @@ function extractResponseText(data: unknown): string | null {
  * results — much more trustworthy than URLs the model invented in its
  * structured output.
  */
+/** Normalize URLs scraped from OpenAI text / citations (strip markdown artifacts). */
+export function sanitizeExtractedCitationUrl(raw: string): string | null {
+  let candidate = raw.trim();
+  if (!candidate) return null;
+
+  const parenUrl = /\((https?:\/\/[^)\s]+)\)/i.exec(candidate)?.[1];
+  if (parenUrl) candidate = parenUrl;
+  else if (candidate.includes("](")) {
+    candidate = candidate.split("](")[0] ?? candidate;
+  }
+
+  candidate = candidate.replace(/[)\].,;!?]+$/g, "");
+  return safeHttpsUrl(candidate);
+}
+
 export function extractCitationUrls(data: unknown): string[] {
   if (!data || typeof data !== "object") return [];
   const out = new Set<string>();
@@ -155,7 +170,10 @@ export function extractCitationUrls(data: unknown): string[] {
       for (const ann of annotations) {
         if (!ann || typeof ann !== "object") continue;
         const url = (ann as Record<string, unknown>).url;
-        if (typeof url === "string" && /^https?:\/\//i.test(url)) out.add(url);
+        if (typeof url === "string") {
+          const safe = sanitizeExtractedCitationUrl(url);
+          if (safe) out.add(safe);
+        }
       }
     }
   }
@@ -164,7 +182,8 @@ export function extractCitationUrls(data: unknown): string[] {
   const urlRe = /https?:\/\/[^\s)"'<>\\]+/g;
   let m: RegExpExecArray | null;
   while ((m = urlRe.exec(text)) !== null) {
-    out.add(m[0].replace(/[).,;!?]+$/, ""));
+    const safe = sanitizeExtractedCitationUrl(m[0]);
+    if (safe) out.add(safe);
   }
   return [...out];
 }

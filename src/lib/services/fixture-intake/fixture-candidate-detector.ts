@@ -3,6 +3,8 @@ import {
   normalizeManufacturerKey,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import { appendEvidence } from "@/lib/services/fixture-intake/evidence-builder";
+import { isLabelOnlyScheduleValue } from "@/lib/services/fixture-intake/bpr-lamp-metrics";
+import { mergeLampAttributesFromFields } from "@/lib/services/fixture-intake/lamp-column-parser";
 import { mapHeaderToField } from "@/lib/services/fixture-intake/excel-extractor";
 import {
   parseScheduleRowsFromTableTsv,
@@ -150,7 +152,18 @@ function candidateFromParsedScheduleRow(
     );
   }
 
-  const attrs = technicalAttributesFromCanonicalFields(fields);
+  const attrs = mergeLampAttributesFromFields({
+    fields,
+    attrs: technicalAttributesFromCanonicalFields(fields),
+    evidence,
+    evidenceBase: {
+      sourceFileId: file.id,
+      sourceFileName: file.filename,
+      pageNumber,
+      evidenceText: `Schedule row ${row.tag}`,
+      confidence: 0.86,
+    },
+  });
   const qtyRaw = fields.quantity;
   const quantity =
     qtyRaw && Number.isFinite(Number.parseInt(qtyRaw, 10))
@@ -175,16 +188,25 @@ function candidateFromParsedScheduleRow(
 function technicalAttributesFromCanonicalFields(
   fields: Partial<Record<FixtureScheduleCanonicalField, string>>
 ): TechnicalAttributes {
-  return {
+  const mounting = fields.mounting?.trim();
+  const remarks = fields.remarks?.trim();
+  const lumens = fields.lumens?.trim();
+  const attrs: TechnicalAttributes = {
     type: fields.lampType,
-    mounting: fields.mounting,
+    mounting: mounting && !isLabelOnlyScheduleValue(mounting) ? mounting : undefined,
     wattage: fields.wattage ?? fields.load,
-    lumens: fields.lumens,
+    lumens: lumens && /\d/.test(lumens) ? lumens : undefined,
     voltage: fields.voltage,
     driver: fields.driver,
     dimming: fields.dimming,
     colorTemp: fields.colorTemp,
   };
+
+  if (remarks && /^\d{2,3}\+?$/.test(remarks)) {
+    attrs.cri = remarks.replace(/\+$/, "");
+  }
+
+  return attrs;
 }
 
 function candidatesFromTable(file: DocumentFileInput, table: DetectedTable): FixtureCandidate[] {

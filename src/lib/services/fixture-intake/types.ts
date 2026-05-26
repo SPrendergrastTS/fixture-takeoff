@@ -52,6 +52,13 @@ export type TechnicalAttributes = {
   certifications?: string;
 };
 
+export type NormalizedHighlight = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
 export type FixtureEvidence = {
   field: string;
   value: string;
@@ -64,6 +71,8 @@ export type FixtureEvidence = {
   cell?: string;
   evidenceText: string;
   confidence: number;
+  /** Normalized 0–1 viewport coordinates for PDF row highlight overlays. */
+  highlight?: NormalizedHighlight;
 };
 
 export type FixtureContactRoleGuess =

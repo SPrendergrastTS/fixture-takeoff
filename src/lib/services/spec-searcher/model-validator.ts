@@ -1,5 +1,15 @@
-import { scheduleModelConfigTokens } from "@/lib/services/fixtureManufacturerWeb.service";
 import { tokenMatchesGuideColumn } from "@/lib/services/fixtureManufacturerOrderCodeGuide.service";
+import {
+  extractWeEfCatalogCodes,
+  isCatalogOrderCodeSegment,
+  scheduleCatalogFragmentTokens,
+  scheduleModelConfigTokens,
+  weEfCatalogMatchesPartId,
+} from "@/lib/services/fixtureManufacturerWeb.service";
+import {
+  resolveIntakeSegmentMatch,
+  type IntakeSegmentMatch,
+} from "@/lib/services/spec-searcher/intake-segment-matcher";
 import type { OrderingGuide } from "@/lib/services/spec-searcher/types";
 import {
   formatUnresolvedPlaceholder,
@@ -51,10 +61,14 @@ export function validateModelAgainstOrderingGuide(input: {
   }
 
   const usedTokens = new Set<string>();
+  const catalogFragments = scheduleCatalogFragmentTokens(scheduleModel);
 
   for (const segment of input.guide.segments) {
     const matched = tokens.find(
-      (token) => !usedTokens.has(token) && tokenMatchesGuideColumn(token, segment.name)
+      (token) =>
+        !usedTokens.has(token) &&
+        !catalogFragments.has(token.toUpperCase()) &&
+        tokenMatchesGuideColumn(token, segment.name)
     );
 
     if (matched) {
@@ -100,21 +114,91 @@ export function validateModelAgainstOrderingGuide(input: {
       continue;
     }
 
+    const intakeMatch = resolveIntakeSegmentMatch(input.fixture, segment, input.sourceText);
+    if (intakeMatch && !usedTokens.has(intakeMatch.resolvedToken)) {
+      pushIntakeSegmentMatch({
+        segment,
+        intakeMatch,
+        sourceText: input.sourceText,
+        segments,
+        finalTokens,
+        usedTokens,
+      });
+      continue;
+    }
+
     if (segment.required) {
       const placeholder = formatUnresolvedPlaceholder(segment.name);
       segments.push({
         segment: segment.name,
         status: "unresolved",
         resolvedToken: placeholder,
-        reason: "Required segment missing from intake source",
+        reason: intakeMatch
+          ? "Schedule evidence found but could not map to an OEM order-code token"
+          : "No schedule value mapped to this OEM order-code segment",
       });
       finalTokens.push(placeholder);
       unresolvedPlaceholders.push({
         segment: segment.name,
-        reason: "Ordering guide requires this segment, but intake did not provide a value",
+        reason: intakeMatch
+          ? "Schedule evidence found but could not map to an OEM order-code token"
+          : "No schedule value mapped to this OEM order-code segment",
+        allowedValues: segment.allowedValues.length > 0 ? segment.allowedValues : undefined,
       });
     }
   }
 
   return { segments, finalTokens, unresolvedPlaceholders };
+}
+
+function pushIntakeSegmentMatch(input: {
+  segment: OrderingGuide["segments"][number];
+  intakeMatch: IntakeSegmentMatch;
+  sourceText: string;
+  segments: SegmentValidation[];
+  finalTokens: string[];
+  usedTokens: Set<string>;
+}) {
+  const { segment, intakeMatch, sourceText } = input;
+  const inSource = sourceText.toUpperCase().includes(intakeMatch.resolvedToken.toUpperCase());
+  const inAllowed =
+    segment.allowedValues.length === 0 ||
+    segment.allowedValues.some((value) =>
+      isCatalogOrderCodeSegment(segment.name)
+        ? weEfCatalogMatchesPartId(intakeMatch.resolvedToken, value)
+        : value.toUpperCase() === intakeMatch.resolvedToken.toUpperCase()
+    );
+
+  if (isCatalogOrderCodeSegment(segment.name) && !inAllowed) {
+    input.segments.push({
+      segment: segment.name,
+      intakeToken: intakeMatch.rawValue,
+      resolvedToken: intakeMatch.resolvedToken,
+      status: "conflict",
+      reason: "Schedule catalog not listed in OEM ordering guide",
+    });
+    input.finalTokens.push(intakeMatch.resolvedToken);
+    input.usedTokens.add(intakeMatch.resolvedToken);
+    return;
+  }
+
+  input.segments.push({
+    segment: segment.name,
+    intakeToken: intakeMatch.rawValue,
+    resolvedToken: intakeMatch.resolvedToken,
+    status:
+      inSource && inAllowed
+        ? "confirmed"
+        : inAllowed
+          ? "inferred_from_valid_option"
+          : "conflict",
+    reason:
+      intakeMatch.source === "technicalAttributes" || intakeMatch.source === "intakeEvidence"
+        ? "Matched structured schedule evidence to OEM segment"
+        : inAllowed
+          ? "Matched schedule description to OEM segment"
+          : "Schedule value not listed in OEM ordering guide options",
+  });
+  input.finalTokens.push(intakeMatch.resolvedToken);
+  input.usedTokens.add(intakeMatch.resolvedToken);
 }

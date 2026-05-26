@@ -23,6 +23,8 @@ function scoreResult(result: SearchResult): number {
   if (/spec|cut[\s-]?sheet|datasheet|submittal/i.test(result.url)) score += 10;
   if (/spectral|installation|brochure|test-report|lm-79/i.test(result.url)) score -= 40;
   if (/reseller|ebay|amazon|alibaba/i.test(result.url)) score -= 30;
+  if (/[?&](?:search|s|q|query)=/i.test(result.url)) score -= 35;
+  if (/\/search(?:\/|$|\?)/i.test(result.url)) score -= 35;
   return score;
 }
 

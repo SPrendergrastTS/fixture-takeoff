@@ -171,6 +171,8 @@ const HEADER_ALIASES: Record<string, FixtureScheduleCanonicalField> = {
   "model #": "model",
   "model no": "model",
   lamp: "lampType",
+  lamps: "lampType",
+  "lamp(s)": "lampType",
   "lamp type": "lampType",
   load: "load",
   watt: "wattage",
@@ -364,6 +366,8 @@ export function canonicalFieldFromHeader(header: string): FixtureScheduleCanonic
   if (key.includes("watt") && (key.includes("/ft") || key.includes("per ft"))) return "wattsPerFoot";
   if (key.includes("watt") && !key.includes("/ft")) return "wattage";
   if (key.includes("lumen") || key === "lm") return "lumens";
+  if (key.includes("lamp")) return "lampType";
+  if (key.includes("cri") || key.includes("rendering")) return "remarks";
   if (key.includes("manufacturer") || key === "mfr") return "manufacturer";
   if (key.includes("description") || key === "desc") return "scheduleDescription";
   if (

@@ -36,6 +36,7 @@ import {
   isExtractionRunCancelled,
 } from "@/lib/services/fixtureScheduleExtractionCancel.service";
 import { runSpecSearcher } from "@/lib/services/spec-searcher/searcher-agent";
+import { createDeterministicWebSearchProvider } from "@/lib/services/spec-searcher/deterministic-web-search-provider";
 import type {
   ResolvedFixture,
   ResolvedFixtureStatus,
@@ -360,7 +361,16 @@ export async function runLeanFixturePipeline(runId: string): Promise<void> {
     const search = await runSpecSearcher({
       projectId: runId,
       fixtures: searchInputs,
+      options: {
+        requireOfficialSource: false,
+        maxSearchAttemptsPerFixture: 14,
+        maxFetchedSourcesPerFixture: 14,
+        maxOfficialDomainSearches: 8,
+        maxHeadlessPdfAttempts: 12,
+        useOpenAiWebSearchFallback: true,
+      },
       runtime: {
+        searchProvider: createDeterministicWebSearchProvider(searchInputs),
         onProgress: async (event) => {
           if (!leanSpecSearch) return;
           const tag = event.tag?.trim() || event.fixtureId;

@@ -17,7 +17,7 @@
 
 import type { Browser, BrowserContext, Page } from "playwright";
 
-import { isHeadlessRescueConfigured } from "@/lib/env";
+import { isHeadlessPreviewConfigured, isHeadlessRescueConfigured } from "@/lib/env";
 import {
   detectBotBlockProvider,
   hostnameFromUrl,
@@ -68,6 +68,10 @@ export function isHeadlessRescueEnabled(): boolean {
   return isHeadlessRescueConfigured();
 }
 
+export function isHeadlessPreviewEnabled(): boolean {
+  return isHeadlessPreviewConfigured();
+}
+
 /**
  * CSS selector candidates that typically wrap a fixture's spec sheet link.
  * Order matters: most-specific first.
@@ -78,7 +82,10 @@ const SPEC_TEXT_REGEX =
 const VARIANT_REPORT_PATH_REGEX = /\/variant\/report/i;
 
 const NEGATIVE_TEXT_REGEX =
-  /\b(install(?:ation)?\s*instruction|user\s*manual|brochure\s+only|catalog\b)/i;
+  /\b(install(?:ation)?\s*instruction|user\s*manual|brochure\s+only|catalog|accessories|cowl|mount\s*tube|eyelid\s*cowl)\b/i;
+
+const NEGATIVE_SPEC_URL_REGEX =
+  /accessories|247-2000|cowl|mount[\s_-]?tube|eyelid[\s_-]?cowl/i;
 
 /** Spec links that require configurator selections belong in Phase G, not F. */
 function isConfiguratorGeneratedSpecUrl(url: string): boolean {
@@ -150,7 +157,7 @@ async function dismissCookieBanner(page: Page): Promise<void> {
 }
 
 /** Score how spec-sheet-like a piece of visible text is (higher = better). */
-function scoreSpecText(text: string): number {
+function scoreSpecText(text: string, url = ""): number {
   if (!text) return 0;
   if (NEGATIVE_TEXT_REGEX.test(text)) return -2;
   let score = 0;
@@ -160,6 +167,10 @@ function scoreSpecText(text: string): number {
   if (/\btech(?:nical)?\s*(?:data|sheet)\b/i.test(text)) score += 6;
   if (/\bsubmittal\b/i.test(text)) score += 6;
   if (/\bdownload\b/i.test(text) && score > 0) score += 2;
+  const lowerUrl = url.toLowerCase();
+  if (NEGATIVE_SPEC_URL_REGEX.test(lowerUrl)) score -= 50;
+  if (/lp-ms|4531|4532|lp-sb/.test(lowerUrl)) score += 25;
+  if (/\.pdf(?:\?|#|$)/i.test(lowerUrl)) score += 3;
   return score;
 }
 
@@ -264,7 +275,9 @@ async function collectSpecLinks(
     seen.add(r.href);
     candidates.push({ url: r.href, label: r.text, source: "anchor" });
   }
-  candidates.sort((a, b) => scoreSpecText(b.label) - scoreSpecText(a.label));
+  candidates.sort(
+    (a, b) => scoreSpecText(b.label, b.url) - scoreSpecText(a.label, a.url)
+  );
   return candidates;
 }
 
@@ -610,12 +623,15 @@ async function warmManufacturerSession(page: Page, origin: string): Promise<void
   }
 }
 
-async function openSpecSheetsPanel(page: Page): Promise<void> {
+async function openDownloadsSection(page: Page): Promise<boolean> {
   for (const sel of [
     "#specSheet",
     'button:has-text("Spec Sheets")',
     "text=Spec Sheets",
     'button:has-text("Downloads")',
+    'a:has-text("Downloads")',
+    'nav a:has-text("Downloads")',
+    'a[href*="/downloads"]',
   ]) {
     try {
       const el = page.locator(sel).first();
@@ -623,30 +639,227 @@ async function openSpecSheetsPanel(page: Page): Promise<void> {
       if (!(await el.isVisible({ timeout: 800 }))) continue;
       await el.click({ timeout: 2_000 });
       await page.waitForTimeout(1_200);
-      break;
+      return true;
     } catch {
-      /* optional accordion */
+      /* optional accordion / nav */
+    }
+  }
+  return false;
+}
+
+/** @deprecated use openDownloadsSection */
+async function openSpecSheetsPanel(page: Page): Promise<void> {
+  await openDownloadsSection(page);
+}
+
+async function navigateOffListingPage(page: Page): Promise<void> {
+  const isListing = await page.evaluate(() => {
+    const text = document.body?.innerText ?? "";
+    return /Show\s+\d+\s+Products|Sort by Default Order|products?\s+found/i.test(text);
+  });
+  if (!isListing) return;
+
+  for (const sel of [
+    "main h2 a",
+    "main h3 a",
+    "article h2 a",
+    "article h3 a",
+    'main a[href*="product"]',
+    ".product-title a",
+  ]) {
+    try {
+      const link = page.locator(sel).first();
+      if ((await link.count()) === 0) continue;
+      if (!(await link.isVisible({ timeout: 800 }))) continue;
+      await link.click({ timeout: 3_000 });
+      await page.waitForLoadState("domcontentloaded", { timeout: HEADLESS_PAGE_LOAD_TIMEOUT_MS });
+      await page.waitForTimeout(800);
+      return;
+    } catch {
+      continue;
     }
   }
 }
 
-async function readPdfBytesInBrowserPage(page: Page, url: string): Promise<Buffer | null> {
-  const arr = await page.evaluate(async (href) => {
+async function pickBestSpecCandidate(
+  page: Page,
+  allowedDomains: readonly string[]
+): Promise<HeadlessSpecCandidate | null> {
+  const links = await collectSpecLinks(page, allowedDomains);
+  if (links.length === 0) return null;
+  const pdfLinks = links.filter(
+    (link) =>
+      /\.pdf(?:\?|#|$)/i.test(link.url) ||
+      /\/downloads\/specs\//i.test(link.url) ||
+      /\/getasset\//i.test(link.url)
+  );
+  const ranked = (pdfLinks.length > 0 ? pdfLinks : links).sort(
+    (a, b) => scoreSpecText(b.label, b.url) - scoreSpecText(a.label, a.url)
+  );
+  return ranked[0] ?? null;
+}
+
+export type HeadlessPreviewEvidence = {
+  kind: "spec_pdf" | "product_page";
+  pdfBytes?: Buffer;
+  pdfUrl?: string;
+  notes?: string;
+};
+
+/**
+ * Lean-mode headless pass: open Downloads / scan for spec PDF before falling
+ * back to a product-page screenshot.
+ */
+export async function discoverEvidenceViaHeadlessPreview(input: {
+  url: string;
+  allowedDomains?: readonly string[];
+}): Promise<HeadlessPreviewEvidence | null> {
+  if (!isHeadlessPreviewEnabled()) return null;
+
+  const host = hostnameFromUrl(input.url);
+  if (!host) return null;
+  const allowedDomains =
+    input.allowedDomains && input.allowedDomains.length > 0
+      ? input.allowedDomains
+      : [host.replace(/^www\./, "")];
+
+  let playwright: typeof import("playwright");
+  try {
+    playwright = await import("playwright");
+  } catch {
+    return null;
+  }
+
+  let browser: Browser | null = null;
+  try {
+    browser = await playwright.chromium.launch({
+      headless: true,
+      timeout: HEADLESS_RESCUE_TIMEOUT_MS,
+      args: CHROMIUM_LAUNCH_ARGS,
+    });
+    const ctx = await browser.newContext({
+      userAgent: CHROME_UA,
+      viewport: { width: 1366, height: 900 },
+      locale: "en-US",
+      acceptDownloads: true,
+    });
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(HEADLESS_PAGE_LOAD_TIMEOUT_MS);
+
+    const origin = manufacturerSiteOrigin(input.url);
+    await warmManufacturerSession(page, origin);
+
+    await page.goto(input.url, {
+      waitUntil: "domcontentloaded",
+      timeout: HEADLESS_PAGE_LOAD_TIMEOUT_MS,
+    });
     try {
-      const res = await fetch(href, { credentials: "include", redirect: "follow" });
-      if (!res.ok) return null;
-      const ab = await res.arrayBuffer();
-      if (ab.byteLength < 5) return null;
-      const u8 = new Uint8Array(ab);
-      if (u8[0] !== 0x25 || u8[1] !== 0x50 || u8[2] !== 0x44 || u8[3] !== 0x46) return null;
-      return Array.from(u8);
+      await page.waitForLoadState("networkidle", { timeout: 6_000 });
     } catch {
-      return null;
+      /* some OEM sites never go idle */
     }
-  }, url);
-  if (!arr?.length) return null;
-  const buf = Buffer.from(arr);
-  return isPdfBuffer(buf) ? buf : null;
+    await dismissCookieBanner(page);
+    await navigateOffListingPage(page);
+
+    let candidate = await pickBestSpecCandidate(page, allowedDomains);
+    if (!candidate) {
+      await openDownloadsSection(page);
+      candidate = await pickBestSpecCandidate(page, allowedDomains);
+    }
+    if (!candidate && origin) {
+      try {
+        await page.goto(new URL("/downloads/", origin).href, {
+          waitUntil: "domcontentloaded",
+          timeout: HEADLESS_PAGE_LOAD_TIMEOUT_MS,
+        });
+        await dismissCookieBanner(page);
+        candidate = await pickBestSpecCandidate(page, allowedDomains);
+      } catch {
+        /* downloads index optional */
+      }
+    }
+
+    if (candidate) {
+      const pdfBytes = isLikelyDirectSpecPdfUrl(candidate.url)
+        ? await readPdfBytesInBrowserPage(page, candidate.url)
+        : null;
+      if (pdfBytes && pdfBytes.length <= MAX_HEADLESS_PDF_BYTES) {
+        return {
+          kind: "spec_pdf",
+          pdfBytes,
+          pdfUrl: candidate.url,
+          notes: `Found via headless Downloads scan: ${candidate.label}`,
+        };
+      }
+    }
+
+    return {
+      kind: "product_page",
+      notes: candidate
+        ? "Downloads scanned; spec link found but PDF could not be verified."
+        : "Downloads section scanned; no spec PDF link found on page.",
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      await browser?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function readPdfFromNavigationResponse(
+  response: Awaited<ReturnType<Page["goto"]>>
+): Promise<Buffer | null> {
+  if (!response?.ok()) return null;
+  try {
+    const body = await response.body();
+    return body.length > 0 && isPdfBuffer(body) ? body : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readPdfBytesInBrowserPage(page: Page, url: string): Promise<Buffer | null> {
+  try {
+    const referer = page.url()?.trim() || manufacturerSiteOrigin(url) || url;
+    const response = await page.context().request.get(url, {
+      timeout: HEADLESS_PAGE_LOAD_TIMEOUT_MS,
+      headers: {
+        Accept: "application/pdf,application/octet-stream,*/*;q=0.8",
+        Referer: referer,
+      },
+    });
+    if (response.ok()) {
+      const body = Buffer.from(await response.body());
+      if (isPdfBuffer(body)) return body;
+    }
+  } catch {
+    /* fall back to in-page fetch */
+  }
+
+  try {
+    const arr = await page.evaluate(async (href) => {
+      try {
+        const res = await fetch(href, { credentials: "include", redirect: "follow" });
+        if (!res.ok) return null;
+        const ab = await res.arrayBuffer();
+        if (ab.byteLength < 5) return null;
+        const u8 = new Uint8Array(ab);
+        if (u8[0] !== 0x25 || u8[1] !== 0x50 || u8[2] !== 0x44 || u8[3] !== 0x46) return null;
+        return Array.from(u8);
+      } catch {
+        return null;
+      }
+    }, url);
+    if (!arr?.length) return null;
+    const buf = Buffer.from(arr);
+    return isPdfBuffer(buf) ? buf : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -658,7 +871,8 @@ export async function readManufacturerUrlHeadless(input: {
   url: string;
   allowedDomains: ReadonlyArray<string>;
 }): Promise<HeadlessReadResult> {
-  if (!isHeadlessRescueEnabled()) {
+  const directPdf = isLikelyDirectSpecPdfUrl(input.url);
+  if (!isHeadlessRescueEnabled() && !(directPdf && isHeadlessPreviewEnabled())) {
     return { kind: "failed", reason: "Headless read disabled." };
   }
 
@@ -697,6 +911,22 @@ export async function readManufacturerUrlHeadless(input: {
     await warmManufacturerSession(page, origin);
 
     if (isLikelyDirectSpecPdfUrl(input.url)) {
+      try {
+        const pdfResponse = await page.goto(input.url, {
+          waitUntil: "domcontentloaded",
+          timeout: HEADLESS_PAGE_LOAD_TIMEOUT_MS,
+        });
+        const navigatedPdf = await readPdfFromNavigationResponse(pdfResponse);
+        if (navigatedPdf) {
+          if (navigatedPdf.length > MAX_HEADLESS_PDF_BYTES) {
+            return { kind: "failed", reason: "Spec PDF exceeds size limit." };
+          }
+          return { kind: "pdf", bytes: navigatedPdf, finalUrl: pdfResponse?.url() || input.url };
+        }
+      } catch {
+        /* fall back to in-page fetch */
+      }
+
       const warmedPdf = await readPdfBytesInBrowserPage(page, input.url);
       if (warmedPdf) {
         if (warmedPdf.length > MAX_HEADLESS_PDF_BYTES) {
@@ -734,7 +964,9 @@ export async function readManufacturerUrlHeadless(input: {
     const status = response?.status() ?? 200;
 
     if (isLikelyDirectSpecPdfUrl(input.url)) {
-      const pdfBuf = await readPdfBytesInBrowserPage(page, input.url);
+      const pdfBuf =
+        (await readPdfFromNavigationResponse(response)) ??
+        (await readPdfBytesInBrowserPage(page, input.url));
       if (pdfBuf) {
         if (pdfBuf.length > MAX_HEADLESS_PDF_BYTES) {
           return { kind: "failed", reason: "Spec PDF exceeds size limit." };
@@ -883,6 +1115,73 @@ export async function readSpecPdfViaProductPageHeadless(input: {
       kind: "failed",
       reason: `Browser read failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 240),
     };
+  } finally {
+    try {
+      await browser?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/** Viewport screenshot of a manufacturer product page for OEM evidence when no spec PDF exists. */
+export async function captureManufacturerProductPageScreenshot(input: {
+  url: string;
+  viewportWidth?: number;
+  viewportHeight?: number;
+}): Promise<Buffer | null> {
+  if (!isHeadlessPreviewEnabled()) return null;
+
+  let playwright: typeof import("playwright");
+  try {
+    playwright = await import("playwright");
+  } catch {
+    return null;
+  }
+
+  let browser: Browser | null = null;
+  try {
+    browser = await playwright.chromium.launch({
+      headless: true,
+      timeout: HEADLESS_RESCUE_TIMEOUT_MS,
+      args: CHROMIUM_LAUNCH_ARGS,
+    });
+    const viewportWidth = input.viewportWidth ?? 1366;
+    const viewportHeight = input.viewportHeight ?? 900;
+    const ctx = await browser.newContext({
+      userAgent: CHROME_UA,
+      viewport: { width: viewportWidth, height: viewportHeight },
+      locale: "en-US",
+    });
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(HEADLESS_PAGE_LOAD_TIMEOUT_MS);
+
+    const origin = manufacturerSiteOrigin(input.url);
+    await warmManufacturerSession(page, origin);
+
+    await page.goto(input.url, {
+      waitUntil: "domcontentloaded",
+      timeout: HEADLESS_PAGE_LOAD_TIMEOUT_MS,
+    });
+
+    try {
+      await page.waitForLoadState("networkidle", { timeout: 6_000 });
+    } catch {
+      /* some OEM sites never go idle */
+    }
+
+    await dismissCookieBanner(page);
+    await navigateOffListingPage(page);
+    await openDownloadsSection(page);
+    await page.waitForTimeout(800);
+
+    const png = await page.screenshot({
+      type: "png",
+      fullPage: false,
+    });
+    return Buffer.from(png);
+  } catch {
+    return null;
   } finally {
     try {
       await browser?.close();

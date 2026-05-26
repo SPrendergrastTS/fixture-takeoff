@@ -132,8 +132,12 @@ function deriveStatus(
   }
   if (conflicts.some((c) => c.startsWith("Duplicate tag"))) return "likely_duplicate";
   if (conflicts.length > 0) return "needs_user_review";
+  if (!hasMfr || !hasModel) {
+    if (hasDescription) return "needs_user_review";
+    if (fixture.tag?.trim() && (hasMfr || hasModel)) return "needs_user_review";
+    return "missing_required_data";
+  }
   if (confidence < 0.55) return "low_confidence_extraction";
-  if (!hasMfr || !hasModel) return "needs_user_review";
   return "ready_for_search";
 }
 

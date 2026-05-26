@@ -63,12 +63,44 @@ export function parseEvoConfigurationGuideColumnsFromSpecText(specText: string):
 }
 
 const ORDERING_GUIDE_SECTION_RE =
-  /\b(order(?:ing)?\s*(?:guide|code|number)|catalog\s*(?:number|#|no\.?)|model\s*(?:number|#|no\.?|code)|configuration\s*(?:guide|chart|table)|how\s+to\s+order|product\s+code)\b/i;
+  /\b(order(?:ing)?\s*(?:guide|code|number)|catalog\s*(?:number|#|no\.?)|model\s*(?:number|#|no\.?|code)|configuration\s*(?:guide|chart|table)|how\s+to\s+order|product\s+code|example\s+specification)\b/i;
+
+const EXAMPLE_SPECIFICATION_RE = /\bEXAMPLE\s+SPECIFICATION\b/i;
+
+const SUPPLEMENTARY_SPEC_SECTION_RE =
+  /\b(?:DRIVERS|ACCESSORIES|FACTORY\s+FITTED\s+OPTIONS)\b/i;
 
 function orderingGuideSectionText(specText: string): string {
   const idx = specText.search(ORDERING_GUIDE_SECTION_RE);
   if (idx < 0) return specText.slice(0, 4000);
   return specText.slice(Math.max(0, idx - 120), idx + 2200);
+}
+
+export { orderingGuideSectionText };
+
+function parseOrderingGuideHeaderRowColumns(section: string): string[] {
+  const lines = section.split(/\n/);
+  for (const line of lines) {
+    const found: { label: string; index: number }[] = [];
+    for (const phrase of ORDERING_GUIDE_COLUMN_PHRASES) {
+      const match = line.match(phrase.pattern);
+      if (match?.index != null) {
+        found.push({ label: phrase.label, index: match.index });
+      }
+    }
+    if (found.length < 3) continue;
+
+    found.sort((a, b) => a.index - b.index);
+    const seen = new Set<string>();
+    const columns: string[] = [];
+    for (const item of found) {
+      if (seen.has(item.label)) continue;
+      seen.add(item.label);
+      columns.push(item.label);
+    }
+    if (columns.length >= 3) return columns;
+  }
+  return [];
 }
 
 /** Parse OEM ordering-guide column headers in spec-sheet document order. */
@@ -77,26 +109,10 @@ export function parseOrderingGuideColumnsFromSpecText(specText: string): string[
   if (evoConfig) return evoConfig;
 
   const section = orderingGuideSectionText(specText);
-  const found: { label: string; index: number }[] = [];
+  const headerRow = parseOrderingGuideHeaderRowColumns(section);
+  if (headerRow.length >= 3) return headerRow;
 
-  for (const phrase of ORDERING_GUIDE_COLUMN_PHRASES) {
-    const match = section.match(phrase.pattern);
-    if (match?.index != null) {
-      found.push({ label: phrase.label, index: match.index });
-    }
-  }
-
-  found.sort((a, b) => a.index - b.index);
-
-  const seen = new Set<string>();
-  const columns: string[] = [];
-  for (const item of found) {
-    if (seen.has(item.label)) continue;
-    seen.add(item.label);
-    columns.push(item.label);
-  }
-
-  return columns;
+  return [];
 }
 
 /** Fallback column order when spec text did not yield a header row. */
@@ -156,25 +172,125 @@ export function isNonOrderingSpecPdfText(specText: string): boolean {
   );
 }
 
-/** Pages in extracted spec text (`--- Page N ---`) that contain ordering-guide content. */
+/** Labels common on segment-style OEM ordering guides (e.g. Light Projects). */
+const SEGMENT_TABLE_LABEL_RES =
+  /\b(?:CABLE\s+TYPE|BEAM|FINISH|LED\s+SOURCE|LUMENS\s*\/\s*COLOUR|COLOR\s+TEMPERATURE|HOUSING|OPTIC|DRIVER\s+TYPE|MOUNTING)\b/i;
+
+function countSegmentTableLabels(text: string): number {
+  const labels = [
+    /\bCABLE\s+TYPE\b/i,
+    /\bBEAM\b/i,
+    /\bFINISH\b/i,
+    /\bLED\s+SOURCE\b/i,
+    /\bLUMENS\s*\/\s*COLOUR\b/i,
+    /\bCOLOR\s+TEMPERATURE\b/i,
+    /\bHOUSING\b/i,
+    /\bOPTIC\b/i,
+  ];
+  return labels.filter((pattern) => pattern.test(text)).length;
+}
+
+/** Score how strongly a PDF page contains a model/configuration ordering guide (not narrative-only). */
+function scoreOrderingGuidePage(body: string): number {
+  const text = body.trim();
+  if (!text) return 0;
+
+  let score = 0;
+
+  if (EXAMPLE_SPECIFICATION_RE.test(text)) score += 48;
+
+  const segmentTables = countSegmentTableLabels(text);
+  if (segmentTables >= 3) score += 26;
+  else if (segmentTables >= 2) score += 14;
+
+  if (
+    /\b\d{4,8}\s*[-–]\s*[\dA-Z]{1,4}\s*[-–]\s*\d{3}\s*[-–]\s*[\dA-Z]{1,4}/i.test(text)
+  ) {
+    score += 18;
+  }
+
+  if (/\bproduct\s+code\b/i.test(text) && segmentTables >= 2) score += 10;
+
+  if (/\bConfigurations\b/i.test(text) && /\bPart ID\b/i.test(text)) score += 25;
+  if (/\bConfigurations\b/i.test(text) && /\b\d{3}-\d{4}(?:_us)?\b/.test(text)) score += 20;
+  if (
+    /\bOptions\b/i.test(text) &&
+    /\bColor temperature\b/i.test(text) &&
+    /\bLight distribution\b/i.test(text)
+  ) {
+    score += 18;
+  }
+  if (parseOrderingGuideHeaderRowColumns(text).length >= 3) score += 15;
+  if (/\bCatalog Number Configuration Guide\b/i.test(text)) score += 14;
+  if (/\bOrdering Guide\b/i.test(text)) score += 10;
+
+  const catalogRows = text.match(/\b\d{3}-\d{4}(?:_us)?\b/g)?.length ?? 0;
+  if (catalogRows >= 2) score += 12;
+
+  const finishSwatches = text.match(/\bRAL\d{4}\b/g)?.length ?? 0;
+  if (finishSwatches >= 2) score += 8;
+
+  const genericExampleOnly =
+    /Specify product with \d+\s*Digit product code/i.test(text) &&
+    catalogRows === 0 &&
+    !/\bConfigurations\b/i.test(text) &&
+    !/\bOptions\b/i.test(text);
+
+  if (genericExampleOnly) {
+    score += 1;
+  } else if (ORDERING_GUIDE_SECTION_RE.test(text)) {
+    score += 4;
+  }
+
+  const accessoryHeavy =
+    SUPPLEMENTARY_SPEC_SECTION_RE.test(text) &&
+    (/\bDRIVERS\b/i.test(text) || /\bACCESSORIES\b/i.test(text));
+  if (accessoryHeavy && !EXAMPLE_SPECIFICATION_RE.test(text) && segmentTables < 2) {
+    score -= 40;
+  }
+
+  if (
+    /\bDRIVERS\b/i.test(text) &&
+    segmentTables === 0 &&
+    !EXAMPLE_SPECIFICATION_RE.test(text) &&
+    !SEGMENT_TABLE_LABEL_RES.test(text)
+  ) {
+    score -= 20;
+  }
+
+  return score;
+}
+
+/** Pages in extracted spec text (`--- Page N ---`) that contain ordering-guide content. Best page first. */
 export function detectOrderingGuidePageNumbers(specText: string): number[] {
-  const pages: number[] = [];
   const chunks = specText.split(/\n--- Page (\d+) ---\n/);
   if (chunks.length <= 1) {
     return ORDERING_GUIDE_SECTION_RE.test(specText) ? [1] : [1];
   }
 
+  const scored: Array<{ page: number; score: number }> = [];
+  const exampleSpecPages: number[] = [];
   for (let i = 1; i < chunks.length; i += 2) {
     const pageNum = Number(chunks[i]);
     const body = chunks[i + 1] ?? "";
     if (!Number.isFinite(pageNum) || pageNum < 1) continue;
-    if (ORDERING_GUIDE_SECTION_RE.test(body)) {
-      pages.push(pageNum);
-    }
+    if (EXAMPLE_SPECIFICATION_RE.test(body)) exampleSpecPages.push(pageNum);
+    const score = scoreOrderingGuidePage(body);
+    if (score > 0) scored.push({ page: pageNum, score });
   }
 
-  if (pages.length === 0) pages.push(1);
-  return [...new Set(pages)].slice(0, 3);
+  if (exampleSpecPages.length > 0) {
+    return [...new Set(exampleSpecPages.sort((a, b) => a - b))].slice(0, 3);
+  }
+
+  if (scored.length === 0) return [1];
+
+  scored.sort((a, b) => {
+    const scoreDiff = b.score - a.score;
+    if (Math.abs(scoreDiff) <= 4) return a.page - b.page;
+    return scoreDiff;
+  });
+  return [...new Set(scored.map((entry) => entry.page))].slice(0, 3);
 }
 
 export type ModelConfigurationAssessment = {

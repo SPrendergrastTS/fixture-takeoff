@@ -80,6 +80,8 @@ const EXTRA_OFFICIAL_DOMAINS: Record<string, string[]> = {
   "we ef": ["api.we-ef.com"],
   prudential: ["prudentiallighting.com"],
   "prudential lighting": ["prudentiallighting.com"],
+  "light projects": ["lightprojects.co.uk"],
+  lightprojects: ["lightprojects.co.uk"],
 };
 
 export function allowedDomainsForBrand(manufacturer: string, primaryDomain: string): string[] {
@@ -373,6 +375,21 @@ function slugifyProductLabel(label: string): string {
  * Reject OEM product URLs whose path clearly belongs to a different product family
  * (e.g. "One Space Gen 2" must not keep a URL ending in /one-space-linear-pendant/).
  */
+/** True when URL is a site search results page, not a product detail page. */
+export function isManufacturerSearchResultsUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (/\bsearch\b/i.test(parsed.pathname)) return true;
+    const params = parsed.searchParams;
+    if (params.has("search") || params.has("s") || params.has("q") || params.has("query")) {
+      return true;
+    }
+    return false;
+  } catch {
+    return /[?&](?:search|s|q|query)=/i.test(url);
+  }
+}
+
 export function oemProductUrlPlausible(
   url: string,
   context: {
@@ -626,20 +643,84 @@ export function urlPathSearchTokens(url: string): string[] {
 }
 
 /** Non-placeholder option codes from a configured schedule model string. */
+export function extractWeEfCatalogCodes(
+  ...sources: Array<string | null | undefined>
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const source of sources) {
+    if (!source?.trim()) continue;
+    for (const match of source.matchAll(/\b(\d{3}-\d{4})\b/g)) {
+      const code = match[1]!;
+      const key = code.toUpperCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+export function weEfCatalogBase(partId: string): string {
+  return partId.trim().replace(/_us$|_max$/i, "").toLowerCase();
+}
+
+export function weEfCatalogMatchesPartId(catalog: string, partId: string): boolean {
+  return weEfCatalogBase(catalog) === weEfCatalogBase(partId);
+}
+
+export function weEfCatalogInSpecText(catalog: string, specText: string): boolean {
+  if (isExactCatalogOnManufacturerDocument(catalog, specText)) return true;
+  return extractWeEfCatalogCodes(specText).some((partId) =>
+    weEfCatalogMatchesPartId(catalog, partId)
+  );
+}
+
+/** Hyphen-split pieces of WE-EF catalogs — excluded from loose segment token matching. */
+export function scheduleCatalogFragmentTokens(model: string): Set<string> {
+  const fragments = new Set<string>();
+  for (const catalog of extractWeEfCatalogCodes(model)) {
+    for (const part of catalog.split("-")) {
+      if (part.length >= 2) fragments.add(part.toUpperCase());
+    }
+  }
+  return fragments;
+}
+
+export function isCatalogOrderCodeSegment(segmentName: string): boolean {
+  const name = segmentName.trim().toLowerCase();
+  return name.includes("catalog") || name.includes("part id");
+}
+
 export function scheduleModelConfigTokens(model: string): string[] {
   const raw = sanitizeFixtureIdentifier(model) ?? model.trim();
   if (!raw) return [];
   const tokens: string[] = [];
   const seen = new Set<string>();
-  for (const part of raw.split(/[\s,|;+\-_]+/)) {
-    const t = part.trim();
-    if (t.length < 2) continue;
-    if (SCHEDULE_MODEL_PLACEHOLDER_RE.test(t)) continue;
+  const catalogFragments = scheduleCatalogFragmentTokens(raw);
+  let remainder = raw;
+
+  const add = (token: string) => {
+    const t = token.trim();
+    if (t.length < 2) return;
+    if (SCHEDULE_MODEL_PLACEHOLDER_RE.test(t)) return;
     const key = t.toUpperCase();
-    if (seen.has(key)) continue;
+    if (seen.has(key)) return;
     seen.add(key);
     tokens.push(t);
+  };
+
+  for (const catalog of extractWeEfCatalogCodes(raw)) {
+    add(catalog);
+    remainder = remainder.replace(catalog, " ");
   }
+
+  for (const part of remainder.split(/[\s,|;+\-_]+/)) {
+    const t = part.trim();
+    if (catalogFragments.has(t.toUpperCase())) continue;
+    add(t);
+  }
+
   return tokens;
 }
 
@@ -1340,12 +1421,14 @@ const KNOWN_MANUFACTURER_DOMAINS: Record<string, string> = {
   "linea light group": "linealight.com",
   "zero lighting": "zerolighting.com",
   "zero lighting via inform": "zerolighting.com",
-  "light projects": "lightprojects.co.uk",
-  "lightprojects": "lightprojects.co.uk",
+  "light projects": "designlightprojects.co.uk",
+  lightprojects: "designlightprojects.co.uk",
   focal: "focalpoint.com",
   "focal point": "focalpoint.com",
   lumenpulse: "lumenpulse.com",
   "lumen pulse": "lumenpulse.com",
+  fluxwerx: "fluxwerx.com",
+  "fluxwerx lighting": "fluxwerx.com",
 };
 
 export function lookupKnownManufacturerDomain(manufacturer: string): string | null {
@@ -1504,7 +1587,7 @@ const SPEC_DOC_PATH_HINT =
   /\/(?:datasheet|data-sheet|spec[-_]?sheet|cut[-_]?sheet|tech[-_]?sheet|technical(?:[-_]?sheet)?|product[-_]?sheet|submittal|attachment(?:s)?\/(?:datasheet|spec|cut[-_]?sheet|tech|product|literature)|downloads?\/(?:datasheet|spec|cut[-_]?sheet|tech|product|literature)|literature|brochure|product-data)\b/i;
 
 const NON_SPEC_PDF_HINT =
-  /install(?:ation)?[\s_-]?instruction|instruction[\s_-]?sheet|spectral(?:[\s_-]?data)?(?:[\s_-]?sheet|[\s_-]?report)?|spectraldatasheet|doc_type=spectral|lm[\s-]?79(?:[\s-]?08)?|ies[\s_-]?file|photometric(?:[\s_-]?report)?|test[\s_-]?report|technical_bulletin/i;
+  /install(?:ation)?[\s_-]?instruction|instruction[\s_-]?sheet|spectral(?:[\s_-]?data)?(?:[\s_-]?sheet|[\s_-]?report)?|spectraldatasheet|doc_type=spectral|lm[\s-]?79(?:[\s-]?08)?|ies[\s_-]?file|photometric(?:[\s_-]?report)?|test[\s_-]?report|technical_bulletin|accessories(?:[\s_-]?spec)?|247-2000|cowl|mount[\s_-]?tube|eyelid[\s_-]?cowl/i;
 
 /** Rewrite brand subdomains (peerlesslighting.acuitybrands.com) to www.acuitybrands.com. */
 export function normalizeAcuityBrandsCatalogUrl(url: string): string | null {
@@ -1528,7 +1611,45 @@ export function normalizeAcuityBrandsCatalogUrl(url: string): string | null {
 export function normalizeManufacturerCatalogUrl(url: string | null | undefined): string | null {
   const safe = safeHttpsUrl(url ?? "");
   if (!safe) return null;
-  return normalizeAcuityBrandsCatalogUrl(safe) ?? safe;
+  return normalizeWeEfSpecSheetPdfUrl(normalizeAcuityBrandsCatalogUrl(safe) ?? safe) ?? safe;
+}
+
+/**
+ * WE-EF product pages sometimes embed locale-only PDF paths
+ * (/v3/public/luminaires/{slug}/pdf/en) that 404. Rewrite to the downloadable
+ * family spec PDF (/.../pdf/{slug}.pdf?locale=en-US).
+ */
+export function normalizeWeEfSpecSheetPdfUrl(url: string): string | null {
+  const safe = safeHttpsUrl(url);
+  if (!safe) return null;
+  try {
+    const parsed = new URL(safe);
+    if (parsed.hostname.replace(/^www\./, "").toLowerCase() !== "api.we-ef.com") {
+      return safe;
+    }
+
+    const match = parsed.pathname.match(
+      /^\/v(\d+)\/public\/luminaires\/([^/]+)\/pdf\/([^/]+)\/?$/i
+    );
+    if (!match) return safe;
+
+    const [, version, slug, tail] = match;
+    if (!/\.pdf$/i.test(tail)) {
+      const locale = /^en$/i.test(tail) ? "en-US" : tail;
+      parsed.pathname = `/v${version}/public/luminaires/${slug}/pdf/${slug}.pdf`;
+      parsed.search = `?locale=${encodeURIComponent(locale)}`;
+      return parsed.href;
+    }
+
+    if (!parsed.searchParams.get("locale")) {
+      parsed.searchParams.set("locale", "en-US");
+      return parsed.href;
+    }
+
+    return safe;
+  } catch {
+    return safe;
+  }
 }
 
 export function isLikelySpecDocumentUrl(url: string): boolean {
@@ -1682,7 +1803,8 @@ export function discoverSpecSheetPdfUrlFromHtml(
   }
   const unique = [...byUrl.entries()].map(([url, textHint]) => ({ url, textHint }));
   unique.sort((a, b) => scoreSpecPdfUrl(b.url, b.textHint) - scoreSpecPdfUrl(a.url, a.textHint));
-  return unique[0]?.url ?? null;
+  const best = unique[0]?.url ?? null;
+  return best ? normalizeWeEfSpecSheetPdfUrl(best) : null;
 }
 
 function stripHtmlTags(s: string): string {
@@ -1719,6 +1841,9 @@ function scoreSpecPdfUrl(url: string, anchorTextHint = 0): number {
   if (path.includes("api.we-ef.com")) score += 2;
   if (NON_SPEC_PDF_HINT.test(path)) score -= 8;
   if (path.includes("install")) score -= 4;
+  if (/\/pdf\/(?:en|de|fr|es|it|nl)(?:\?|#|$)/.test(path) && !/\.pdf(?:\?|#|$)/.test(path)) {
+    score -= 12;
+  }
   if (SPEC_PDF_PATH_HINT.test(path)) score += 1;
   // PDFs explicit in URL are more reliable than extensionless guesses.
   if (/\.pdf(?:\?|#|$)/.test(path)) score += 2;

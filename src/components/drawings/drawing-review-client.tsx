@@ -19,6 +19,7 @@ import {
   type FixtureScheduleReviewSortMode,
 } from "@/components/drawings/fixture-schedule-review-table";
 import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/ui/error-state";
 import {
   Card,
   CardAction,
@@ -299,7 +300,7 @@ export function DrawingReviewClient({
             </CardDescription>
           </CardHeader>
           <CardContent className="flex gap-2">
-            <Button render={<Link href="/" />}>Upload another</Button>
+            <Button nativeButton={false} render={<Link href="/" />}>Upload another</Button>
           </CardContent>
         </Card>
       ) : null}
@@ -345,19 +346,24 @@ export function DrawingReviewClient({
       ) : null}
 
       {status === "failed" ? (
-        <Card className="border-destructive/40">
-          <CardHeader>
-            <CardTitle className="text-base text-destructive">Extraction failed</CardTitle>
-            <CardDescription className="text-destructive/90">
-              {errorMessage ?? "Unknown error"}
-            </CardDescription>
-            {showRetry ? (
-              <CardAction>
-                <RetryExtractionButton />
-              </CardAction>
-            ) : null}
-          </CardHeader>
-        </Card>
+        <div className="flex justify-center py-4">
+          <ErrorState
+            variant="page"
+            title="Extraction failed"
+            description={errorMessage ?? "Unknown error"}
+            actions={
+              showRetry
+                ? [
+                    {
+                      label: retrying ? "Starting…" : "Retry extraction",
+                      onClick: () => void onRetryExtraction(),
+                      variant: "default",
+                    },
+                  ]
+                : []
+            }
+          />
+        </div>
       ) : null}
 
       {issueWarnings.length > 0 ? (

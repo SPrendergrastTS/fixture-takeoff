@@ -109,4 +109,21 @@ describe("lean fixture pipeline", () => {
     const specSearch = steps.find((s) => s.id === "spec-search");
     expect(specSearch?.children?.some((c) => c.label.includes("L1"))).toBe(true);
   });
+
+  it("keeps spec-search pending after extract-only completion", () => {
+    const steps = buildLeanExtractionThinkingSteps("done:ready", "succeeded", ["intake"], null);
+    expect(steps.find((s) => s.id === "intake")?.state).toBe("done");
+    expect(steps.find((s) => s.id === "spec-search")).toBeUndefined();
+  });
+
+  it("marks both phases done after full pipeline completion", () => {
+    const steps = buildLeanExtractionThinkingSteps(
+      "done:ready",
+      "succeeded",
+      ["intake", "spec-search"],
+      null
+    );
+    expect(steps.find((s) => s.id === "intake")?.state).toBe("done");
+    expect(steps.find((s) => s.id === "spec-search")?.state).toBe("done");
+  });
 });

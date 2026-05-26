@@ -87,7 +87,16 @@ export function tokenMatchesGuideColumn(token: string, column: string): boolean 
     return /^(AR|PR|WR|WTR|GR|WT)$/.test(t);
   }
   if (c === "finish") {
-    return /^(LS|LD)$/.test(t);
+    return /^(LS|LD|RAL\d{4}|\d{4})$/.test(t);
+  }
+  if (c.includes("catalog") || c.includes("part id")) {
+    return /^\d{3}-\d{4}(?:_us)?$/i.test(t);
+  }
+  if (c.includes("light distribution")) {
+    return /gobo|projector|symmetric|\[GP\]/i.test(t);
+  }
+  if (c.includes("dimming")) {
+    return /^(0-10V|1-10V|DALI|DMX|TRIAC|FORWARDPHASE)$/i.test(t.replace(/\s+/g, ""));
   }
   if (c === "voltage") {
     return /^(MVOLT|120|277|347|480|UNV|120-277)$/.test(t);

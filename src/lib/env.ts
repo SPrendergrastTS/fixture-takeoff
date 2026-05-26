@@ -42,12 +42,28 @@ export function isOpenAiConfigured(): boolean {
 }
 
 /**
+ * True when headless Chromium may run for product-page preview screenshots.
+ * Enabled by default on Node (including lean pipeline); set HEADLESS_PREVIEW_ENABLED=0 to disable.
+ */
+export function isHeadlessPreviewConfigured(): boolean {
+  const explicit = readTrimmed("HEADLESS_PREVIEW_ENABLED");
+  if (explicit === "0" || explicit?.toLowerCase() === "false") return false;
+  if (explicit === "1" || explicit?.toLowerCase() === "true") return true;
+  return typeof process !== "undefined" && process.env.NEXT_RUNTIME !== "edge";
+}
+
+/**
  * True when headless-Chromium procurement browse is enabled.
- * Enabled by default on Node runtimes; set HEADLESS_RESCUE_ENABLED=0 to disable,
- * or =1 to force on. Edge runtime always off.
+ * Full rescue stays off in lean mode unless HEADLESS_RESCUE_ENABLED=1.
  */
 export function isHeadlessRescueConfigured(): boolean {
-  if (isLeanFixturePipelineEnabled()) return false;
+  if (isLeanFixturePipelineEnabled()) {
+    const explicit = readTrimmed("HEADLESS_RESCUE_ENABLED");
+    if (explicit === "0" || explicit?.toLowerCase() === "false") return false;
+    if (explicit === "1" || explicit?.toLowerCase() === "true") return true;
+    // Lean mode: still allow headless rescue when preview is enabled (spec search quality).
+    return isHeadlessPreviewConfigured();
+  }
   const explicit = readTrimmed("HEADLESS_RESCUE_ENABLED");
   if (explicit === "0" || explicit?.toLowerCase() === "false") return false;
   if (explicit === "1" || explicit?.toLowerCase() === "true") return true;

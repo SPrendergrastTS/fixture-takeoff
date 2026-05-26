@@ -858,11 +858,21 @@ const LEAN_PIPELINE_PHASES: Array<{
   },
 ];
 
-function activeLeanPhaseIndex(step: string, status: string): number {
+function activeLeanPhaseIndex(
+  step: string,
+  status: string,
+  completedTraceSteps?: Iterable<string>
+): number {
   if (status === "queued") return -1;
   const s = step.trim();
   if (!s) return 0;
-  if (s === "done:ready") return LEAN_PIPELINE_PHASES.length;
+  if (s === "done:ready") {
+    const completed = new Set(completedTraceSteps ?? []);
+    for (let i = LEAN_PIPELINE_PHASES.length - 1; i >= 0; i--) {
+      if (completed.has(LEAN_PIPELINE_PHASES[i]!.traceDone)) return i;
+    }
+    return -1;
+  }
   for (let i = 0; i < LEAN_PIPELINE_PHASES.length; i++) {
     if (s.startsWith(LEAN_PIPELINE_PHASES[i]!.prefix)) return i;
   }
@@ -982,7 +992,7 @@ export function buildLeanExtractionThinkingSteps(
   const st = status?.trim() ?? "";
   const s = step?.trim() ?? "";
   const completed = new Set(completedTraceSteps ?? []);
-  const activeIdx = activeLeanPhaseIndex(s, st);
+  const activeIdx = activeLeanPhaseIndex(s, st, completed);
 
   if (st === "queued") {
     return LEAN_PIPELINE_PHASES.map((phase) => ({
@@ -1023,6 +1033,12 @@ export function buildLeanExtractionThinkingSteps(
       state,
       children,
     };
+  }).filter((step) => {
+    // After a partial pipeline finish (e.g. extract-only), omit phases that never ran.
+    if (st === "succeeded" && s === "done:ready" && step.state === "pending") {
+      return false;
+    }
+    return true;
   });
 }
 

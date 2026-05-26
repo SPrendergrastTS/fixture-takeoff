@@ -1,5 +1,9 @@
-import { fetchFixtureIntake, proxyJson } from "@/lib/fixture-intake/proxy";
+import { fetchFixtureIntake, isRemoteFixtureIntakeConfigured, proxyJson } from "@/lib/fixture-intake/proxy";
+import { listLocalIntakeDocuments } from "@/lib/services/fixture-intake-local/intake-api.service";
 
 export async function GET() {
+  if (!isRemoteFixtureIntakeConfigured()) {
+    return Response.json(listLocalIntakeDocuments());
+  }
   return proxyJson(await fetchFixtureIntake("/documents"));
 }

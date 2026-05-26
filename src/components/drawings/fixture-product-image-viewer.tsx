@@ -9,6 +9,7 @@ import {
   getStoredFileDataUrlAction,
 } from "@/app/(app)/actions";
 import { ZoomPanImageViewport } from "@/components/drawings/zoom-pan-image-viewport";
+import { ErrorState } from "@/components/ui/error-state";
 
 function isAbortError(e: unknown): boolean {
   return (
@@ -155,7 +156,15 @@ export function FixtureProductImageViewer({
 
   if (error) {
     return (
-      <p className="px-4 py-8 text-center text-sm text-destructive">{error}</p>
+      <div className="flex justify-center px-4 py-8">
+        <ErrorState
+          variant="inline"
+          title="Image unavailable"
+          description={error}
+          actions={[]}
+          className="text-center [&_h2]:text-center [&_p]:text-center [&>svg]:mx-auto"
+        />
+      </div>
     );
   }
 

@@ -92,9 +92,24 @@ export type ResolvedFixtureStatus =
   | "not_found"
   | "conflicting_sources";
 
+export type SpecSheetSegmentStatus =
+  | "confirmed"
+  | "inferred_from_valid_option"
+  | "unresolved"
+  | "conflict";
+
+export type SpecSheetSegmentEvidence = {
+  segment: string;
+  token?: string;
+  status: SpecSheetSegmentStatus;
+  reason: string;
+};
+
 export type UnresolvedPlaceholder = {
   segment: string;
   reason: string;
+  /** OEM order-code tokens parsed from the spec sheet ordering guide for this segment. */
+  allowedValues?: string[];
 };
 
 export type ResolvedFixture = {
@@ -109,6 +124,9 @@ export type ResolvedFixture = {
   finalModelNumber?: string;
   modelNumberRaw?: string;
   unresolvedPlaceholders: UnresolvedPlaceholder[];
+  specSheetSegments: SpecSheetSegmentEvidence[];
+  orderingGuide?: OrderingGuide;
+  orderingGuidePageNumbers?: number[];
   resolvedAttributes: Record<string, string>;
   unresolvedAttributes: Record<string, string>;
   confidenceScore: number;
@@ -142,6 +160,10 @@ export type SpecSearchOptions = {
   maxOfficialDomainSearches?: number;
   maxDistributorClueSearches?: number;
   requireOfficialSource?: boolean;
+  /** When true (default), run OpenAI web_search + LLM browse + vision enrichment. */
+  useOpenAiWebSearchFallback?: boolean;
+  /** Max headless Chromium retries per fixture when HTTP fetch is blocked. */
+  maxHeadlessPdfAttempts?: number;
 };
 
 export type WebSearchProvider = {
@@ -158,11 +180,13 @@ export type SpecSearcherCache = {
 
 export const DEFAULT_SPEC_SEARCH_OPTIONS: Required<SpecSearchOptions> = {
   maxConcurrency: 2,
-  maxSearchAttemptsPerFixture: 12,
-  maxFetchedSourcesPerFixture: 8,
-  maxOfficialDomainSearches: 6,
+  maxSearchAttemptsPerFixture: 14,
+  maxFetchedSourcesPerFixture: 14,
+  maxOfficialDomainSearches: 8,
   maxDistributorClueSearches: 3,
   requireOfficialSource: true,
+  useOpenAiWebSearchFallback: true,
+  maxHeadlessPdfAttempts: 12,
 };
 
 export const PLACEHOLDER_PREFIX = "__";

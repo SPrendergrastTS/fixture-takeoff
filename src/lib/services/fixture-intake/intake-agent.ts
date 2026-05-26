@@ -1,6 +1,9 @@
 import { classifyDocumentFile } from "@/lib/services/fixture-intake/file-classifier";
 import { extractExcelDocument } from "@/lib/services/fixture-intake/excel-extractor";
 import { detectFixtureCandidatesFromExtractions } from "@/lib/services/fixture-intake/fixture-candidate-detector";
+import { attachPdfEvidenceHighlights } from "@/lib/services/fixture-intake/attach-evidence-highlights";
+import { enrichCandidatesFromScheduleDescription } from "@/lib/services/fixture-intake/description-enricher";
+import { normalizeFixtureCandidates } from "@/lib/services/fixture-intake/normalize-fixture-attributes.service";
 import { validateFixtureCandidates } from "@/lib/services/fixture-intake/fixture-validator";
 import { buildFixtureHandoffPackage } from "@/lib/services/fixture-intake/handoff-builder";
 import { extractPdfDocument } from "@/lib/services/fixture-intake/pdf-extractor";
@@ -63,11 +66,22 @@ export async function runFixtureDocumentIntake(
     return classifyDocumentFile(file, pdf ?? excel);
   });
 
-  const candidates = detectFixtureCandidatesFromExtractions({
+  const rawCandidates = detectFixtureCandidatesFromExtractions({
     files: input.files,
     pdfUnits,
     excelUnits,
   });
+
+  let candidatesWithHighlights = rawCandidates;
+  try {
+    candidatesWithHighlights = await attachPdfEvidenceHighlights(rawCandidates, input.files);
+  } catch {
+    // Row highlights are optional — extraction still succeeds; UI can fetch on demand.
+  }
+
+  const candidates = normalizeFixtureCandidates(
+    enrichCandidatesFromScheduleDescription(candidatesWithHighlights)
+  );
 
   const { fixtures, warnings: validationWarnings } = validateFixtureCandidates(candidates);
   const globalContacts = collectGlobalContacts(pdfUnits, excelUnits);

@@ -2,6 +2,11 @@ import {
   canonicalFieldFromHeader,
   type FixtureScheduleCanonicalField,
 } from "@/schemas/fixtureScheduleColumns";
+import {
+  applyBprLampMetricsToCardFields,
+  isLabelOnlyScheduleValue,
+  stripScheduleValuePrefix,
+} from "@/lib/services/fixture-intake/bpr-lamp-metrics";
 import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
 import { sanitizeLuminaireTagFromScheduleFields } from "@/schemas/fixtureSchedule";
 
@@ -531,11 +536,41 @@ function parseScheduleRowsFromFixtureColumnsTsv(lines: string[]): ParsedSchedule
     }
   }
 
+  finalizeBprCardFields(dataByTag, tagColumns, lines, valueColIndexForRow);
+
   return tagOrder.map((tag) => {
     const fields = dataByTag.get(tag) ?? {};
     const vals = Object.values(fields).filter(Boolean) as string[];
     return { tag, cells: [tag, ...vals], fields };
   });
+}
+
+function finalizeBprCardFields(
+  dataByTag: Map<string, Partial<Record<FixtureScheduleCanonicalField, string>>>,
+  tagColumns: Array<{ colIdx: number; tag: string }>,
+  lines: string[],
+  valueColIndexForRow: (cells: string[], tagColIdx: number) => number
+) {
+  applyBprLampMetricsToCardFields({
+    dataByTag,
+    tagColumns,
+    lines,
+    valueColIndexForRow,
+  });
+
+  for (const fields of dataByTag.values()) {
+    for (const [key, rawValue] of Object.entries(fields) as Array<
+      [FixtureScheduleCanonicalField, string | undefined]
+    >) {
+      if (!rawValue) continue;
+      const normalized = stripScheduleValuePrefix(rawValue);
+      if (!normalized || isLabelOnlyScheduleValue(normalized)) {
+        delete fields[key];
+        continue;
+      }
+      fields[key] = normalized;
+    }
+  }
 }
 
 /** True multi-tag fixture-card row (L1 L2 L3), not a duplicate echo at line end (… L3A). */
