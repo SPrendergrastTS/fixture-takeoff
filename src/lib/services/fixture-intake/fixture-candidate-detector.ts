@@ -4,6 +4,7 @@ import {
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import { appendEvidence } from "@/lib/services/fixture-intake/evidence-builder";
 import { isLabelOnlyScheduleValue } from "@/lib/services/fixture-intake/bpr-lamp-metrics";
+import { slugForFixtureIdPart } from "@/lib/fixture-intake/fixture-paths";
 import { mergeLampAttributesFromFields } from "@/lib/services/fixture-intake/lamp-column-parser";
 import { mapHeaderToField } from "@/lib/services/fixture-intake/excel-extractor";
 import {
@@ -452,7 +453,7 @@ function buildCandidate(input: {
     : undefined;
 
   return {
-    id: `${input.tag ?? "row"}-${input.modelNumberRaw ?? "unknown"}-${Math.random().toString(36).slice(2, 8)}`,
+    id: `${slugForFixtureIdPart(input.tag ?? "row")}-${slugForFixtureIdPart(input.modelNumberRaw ?? "unknown")}-${Math.random().toString(36).slice(2, 8)}`,
     tag: input.tag,
     manufacturerRaw: input.manufacturerRaw,
     manufacturerNormalized,

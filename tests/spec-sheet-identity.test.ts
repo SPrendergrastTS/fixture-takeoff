@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   hasOrderingGuideSignals,
+  hasUsableSpecSheetText,
   isSiblingLuminaireFamilySpecSheet,
   isSupplementaryAccessorySpecSheet,
   rankLightProjectsDirectUrlGuesses,
@@ -184,6 +185,36 @@ CABLE TYPE
     ).toBe(true);
   });
 
+  it("rejects empty PDF text without a PDF-like URL", () => {
+    expect(
+      specSheetMatchesScheduleFixture({
+        scheduleModel: "12007306D30",
+        productName: "Surface mount",
+        specText: "",
+        specUrl: "https://www.linealight.com/en/products/missing-product",
+      })
+    ).toBe(false);
+  });
+
+  it("rejects blank PDF sources for found status", () => {
+    expect(
+      hasUsableSpecSheetText({
+        fetchStatus: "ok",
+        mimeType: "application/pdf",
+        pdfText: "",
+        text: "",
+      })
+    ).toBe(false);
+    expect(
+      hasUsableSpecSheetText({
+        fetchStatus: "ok",
+        mimeType: "application/pdf",
+        pdfText: "FLC220 LED\n139-2512\nConfigurations\n139-2512 LED-1/22W/3000K",
+        text: "FLC220 LED\n139-2512\nConfigurations\n139-2512 LED-1/22W/3000K",
+      })
+    ).toBe(true);
+  });
+
   it("ranks model-specific PDF above LEDSTAR1 sibling sheet", () => {
     const urls = lightProjectsDirectUrlGuesses(
       "LEDSTAR Mini spotlight",
@@ -192,9 +223,9 @@ CABLE TYPE
     expect(urls.some((url) => /LEDStar1/i.test(url))).toBe(false);
 
     const ranked = rankLightProjectsDirectUrlGuesses(
+      urls,
       "LEDSTAR Mini spotlight",
-      "4531 0 00 1 0 - 927 70",
-      urls
+      "4531 0 00 1 0 - 927 70"
     );
     expect(ranked[0]).toMatch(/453100010927|lp-ms-12/);
     expect(scoreLightProjectsSpecUrlForSchedule(ranked[0]!, "4531 0 00 1 0 - 927 70")).toBeGreaterThan(

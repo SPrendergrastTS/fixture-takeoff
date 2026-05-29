@@ -97,13 +97,15 @@ export async function POST(req: Request) {
         try {
           const local = !isRemoteFixtureIntakeConfigured();
           const seeds = local
-            ? parsed.data.fixtureIds.map((fixtureId) => {
-                const fromBody = parsed.data.fixtureSeeds?.find(
-                  (seed) => String(seed.fixtureId ?? "") === fixtureId
-                );
-                if (fromBody) return fromBody as FixtureSeed;
-                return getLocalIntakeFixture(fixtureId);
-              })
+            ? await Promise.all(
+                parsed.data.fixtureIds.map(async (fixtureId) => {
+                  const fromBody = parsed.data.fixtureSeeds?.find(
+                    (seed) => String(seed.fixtureId ?? "") === fixtureId
+                  );
+                  if (fromBody) return fromBody as FixtureSeed;
+                  return getLocalIntakeFixture(fixtureId);
+                })
+              )
             : await Promise.all(
                 parsed.data.fixtureIds.map((fixtureId) => fetchRemoteFixtureSeed(fixtureId))
               );
@@ -143,7 +145,7 @@ export async function POST(req: Request) {
           });
 
           const tasksPromise = local
-            ? Promise.resolve(createLocalIntakeSearchTasks(parsed.data.fixtureIds))
+            ? createLocalIntakeSearchTasks(parsed.data.fixtureIds)
             : createRemoteSearchTasks(parsed.data.fixtureIds);
 
           const [search, tasks] = await Promise.all([searchPromise, tasksPromise]);

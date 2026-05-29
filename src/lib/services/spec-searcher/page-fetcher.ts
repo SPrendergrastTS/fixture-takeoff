@@ -98,9 +98,14 @@ export async function fetchOfficialSearchResultSource(
   if (!safe) return fetched;
   const lower = safe.toLowerCase();
   const isDirectPdf =
-    lower.includes("/getasset/") || /\.pdf(?:\?|#|$)/i.test(lower) || lower.includes("/downloads/specs/");
+    isLikelySpecDocumentUrl(safe) ||
+    lower.includes("/getasset/") ||
+    /\.pdf(?:\?|#|$)/i.test(lower) ||
+    lower.includes("/downloads/specs/");
   const isProductPage =
-    /product-ranges|\/products\/|\/product\//i.test(lower) && !isDirectPdf;
+    (/product-ranges|\/products\/|\/product\/|\/group_/i.test(lower) ||
+      (lower.includes("linealight.com") && /\/en\//i.test(lower))) &&
+    !isDirectPdf;
   if (!isDirectPdf && !isProductPage) return fetched;
 
   budget.remainingHeadlessPdfAttempts -= 1;

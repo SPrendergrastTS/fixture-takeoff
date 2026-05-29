@@ -1,5 +1,11 @@
+import type { Metadata } from "next";
+
 import { PageHeader } from "@/components/ui/page-header";
 import { ThemeSettings } from "@/components/settings/theme-settings";
+
+export const metadata: Metadata = {
+  title: "Settings",
+};
 
 export default function SettingsPage() {
   return (

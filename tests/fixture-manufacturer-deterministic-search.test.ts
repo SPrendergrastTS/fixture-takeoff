@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   parseSitemapLocUrls,
+  prudentialDirectSpecUrlGuesses,
   prudentialScheduleFamilyTokens,
   pruliteProductSlugsFromModel,
   lightProjectsProductSlugsFromContext,
@@ -50,6 +51,13 @@ describe("fixtureManufacturerDeterministicSearch", () => {
   it("prefers biopro4 slug for recessed BPR04 and bpro4-per for perimeter", () => {
     expect(pruliteProductSlugsFromModel("BPR04-PER-FLSH")).toContain("bpro4-per");
     expect(pruliteProductSlugsFromModel("P43-PSTD")).toContain("p43-d1w");
+  });
+
+  it("maps P43-PSTD schedule to perimeter spec PDF", () => {
+    const urls = prudentialDirectSpecUrlGuesses(
+      "P43-PSTD FLSH LED4 SO R(PER PLANS) TMW AWL D1R WTW SC X3B UNV DM01"
+    );
+    expect(urls[0]).toContain("P43_Perimeter_LED_Spec.pdf");
   });
 
   it("maps Light Projects minispot descriptions to product-range slugs", () => {

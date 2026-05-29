@@ -66,7 +66,8 @@ export function buildResolvedFixture(input: {
   const evidenceComplete = isOemEvidenceComplete({
     productPageUrl,
     specSheetUrl,
-    guide: input.guide,
+    guide: input.guide ?? null,
+    bestSource: input.source ?? null,
   });
   if (input.officialSource && input.source && !evidenceComplete) {
     status = unresolvedCount > 0 ? "resolved_partial" : "needs_review";

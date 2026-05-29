@@ -250,7 +250,7 @@ export function ZoomPanImageViewport({
             >
               <MinusIcon className="size-3.5" />
             </Button>
-            <span className="min-w-[2.75rem] px-1 text-center text-[10px] tabular-nums text-muted-foreground">
+            <span className="min-w-[2.75rem] px-1 text-center text-xs tabular-nums text-muted-foreground">
               {Math.round(userScale * 100)}%
             </span>
             <Button
@@ -281,7 +281,7 @@ export function ZoomPanImageViewport({
       ) : null}
 
       {showHint ? (
-        <p className="pointer-events-none absolute top-2 left-2 rounded bg-background/80 px-1.5 py-0.5 text-[10px] text-muted-foreground backdrop-blur-sm">
+        <p className="pointer-events-none absolute top-2 left-2 rounded bg-background/80 px-1.5 py-0.5 text-xs text-muted-foreground backdrop-blur-sm">
           Scroll to zoom · Drag to pan · Double-click to reset
         </p>
       ) : null}

@@ -22,7 +22,7 @@ export async function POST(req: Request) {
 
     if (!isRemoteFixtureIntakeConfigured()) {
       try {
-        return Response.json(createLocalIntakeSearchTasks(parsed.data.fixtureIds));
+        return Response.json(await createLocalIntakeSearchTasks(parsed.data.fixtureIds));
       } catch (error) {
         if (error instanceof LocalIntakeError) {
           return Response.json({ error: error.message }, { status: error.status });

@@ -11,18 +11,23 @@ import {
   intakeScheduleEvidenceLines,
 } from "@/lib/services/spec-searcher/fixture-intake-context";
 import {
+  applyValidatedSource,
   collectPriorityDirectSpecUrls,
+  drillSpecSheetFromProductPage,
   guessProductPageUrls,
   isOemEvidenceComplete,
+  isQualifyingProductPageUrl,
   processSearchCandidate,
   type EvidenceAccumulator,
 } from "@/lib/services/spec-searcher/evidence-drilldown";
 import { searchManufacturerSourcesWithOpenAi } from "@/lib/services/spec-searcher/openai-web-search";
+import { searchManufacturerSourcesWithReferenceImage } from "@/lib/services/spec-searcher/reverse-image-spec-search";
 import { rankSearchResults } from "@/lib/services/spec-searcher/result-ranker";
 import type {
   FetchedSource,
   OrderingGuide,
   SearchAttempt,
+  SearchResult,
   SpecSearchInput,
 } from "@/lib/services/spec-searcher/types";
 
@@ -52,7 +57,87 @@ export type IntakeSpecResearchInput = {
     guide: OrderingGuide | null,
     sourceText: string
   ) => import("@/lib/services/spec-searcher/model-validator").ModelValidationResult;
+  fastLimit?: number;
 };
+
+async function followOpenAiProductPages(
+  input: IntakeSpecResearchInput,
+  researched: SearchResult[],
+  productName: string | null
+): Promise<void> {
+  const useLlmBrowse = isOpenAiConfigured();
+  for (const result of researched) {
+    if (isOemEvidenceComplete(input.accumulator)) return;
+    if (!isQualifyingProductPageUrl(result.url)) continue;
+
+    input.accumulator.productPageUrl = input.accumulator.productPageUrl ?? result.url;
+    const drilled = await drillSpecSheetFromProductPage({
+      fixture: input.fixture,
+      productPageUrl: result.url,
+      manufacturer: input.manufacturer,
+      manufacturerDomain: input.manufacturerDomain,
+      rankTokens: productName ? [productName] : [],
+      allowedDomains: input.allowedDomains,
+      fetchOfficial: input.fetchOfficial,
+      useLlmBrowse,
+    });
+    if (!drilled?.source || !drilled.specSheetUrl) continue;
+
+    await applyValidatedSource({
+      fixture: input.fixture,
+      workingSource: drilled.source,
+      productPageUrl: result.url,
+      specSheetUrl: drilled.specSheetUrl,
+      accumulator: input.accumulator,
+      parseGuide: input.parseGuide,
+      extractEvidence: input.extractEvidence,
+      validateGuide: input.validateGuide,
+    });
+  }
+}
+
+/** Try deterministic OEM PDF URLs before slower web research. */
+export async function tryPriorityDirectSpecUrls(input: IntakeSpecResearchInput): Promise<void> {
+  const tryUrl = async (url: string): Promise<void> => {
+    if (isOemEvidenceComplete(input.accumulator)) return;
+    const outcome = await processSearchCandidate(url, {
+      fixture: input.fixture,
+      manufacturer: input.manufacturer,
+      manufacturerDomain: input.manufacturerDomain,
+      rankTokens: [],
+      fetchOfficial: input.fetchOfficial,
+      accumulator: input.accumulator,
+      parseGuide: input.parseGuide,
+      extractEvidence: input.extractEvidence,
+      validateGuide: input.validateGuide,
+    });
+    if (outcome === "identity_rejected") input.rejectedSources.push(url);
+  };
+
+  const priorityUrls = collectPriorityDirectSpecUrls(input.fixture, input.manufacturerDomain);
+  if (priorityUrls.length === 0) return;
+
+  input.searchAttempts.push({
+    query: priorityUrls.slice(0, 4).join(" | "),
+    source: "intake-priority-oem-urls",
+    results: priorityUrls.map((url, index) => ({
+      title: url.split("/").pop() ?? "OEM PDF",
+      url,
+      snippet: "Priority direct OEM URL from schedule intake",
+      domain: "",
+      rank: index + 1,
+      sourceTypeGuess: "manufacturer_pdf" as const,
+      confidence: 0.95,
+    })),
+    timestamp: new Date().toISOString(),
+    success: true,
+    notes: "Trying known OEM spec PDF URLs derived from schedule before web research.",
+  });
+  for (const url of priorityUrls.slice(0, input.fastLimit ?? 10)) {
+    await tryUrl(url);
+    if (isOemEvidenceComplete(input.accumulator)) return;
+  }
+}
 
 /** OpenAI + LLM browse driven by intake schedule evidence; fetch + identity-validate PDFs. */
 export async function runIntakeFirstSpecResearch(input: IntakeSpecResearchInput): Promise<void> {
@@ -80,59 +165,10 @@ export async function runIntakeFirstSpecResearch(input: IntakeSpecResearchInput)
     if (outcome === "identity_rejected") input.rejectedSources.push(url);
   };
 
-  const priorityUrls = collectPriorityDirectSpecUrls(input.fixture, input.manufacturerDomain);
-  if (priorityUrls.length > 0) {
-    input.searchAttempts.push({
-      query: priorityUrls.slice(0, 4).join(" | "),
-      source: "intake-priority-oem-urls",
-      results: priorityUrls.map((url, index) => ({
-        title: url.split("/").pop() ?? "OEM PDF",
-        url,
-        snippet: "Priority direct OEM URL from schedule intake",
-        domain: "",
-        rank: index + 1,
-        sourceTypeGuess: "manufacturer_pdf" as const,
-        confidence: 0.95,
-      })),
-      timestamp: new Date().toISOString(),
-      success: true,
-      notes: "Trying known OEM spec PDF URLs derived from schedule before web research.",
-    });
-    for (const url of priorityUrls.slice(0, 10)) {
-      await tryUrl(url);
-      if (isOemEvidenceComplete(input.accumulator)) return;
-    }
-  }
+  await tryPriorityDirectSpecUrls(input);
+  if (isOemEvidenceComplete(input.accumulator)) return;
 
-  if (isOpenAiConfigured() && queries.length > 0) {
-    const researched = await searchManufacturerSourcesWithOpenAi({
-      manufacturer: input.manufacturer,
-      model: input.fixture.modelNumberRaw,
-      description: productName ?? input.fixture.description,
-      manufacturerDomain: input.manufacturerDomain,
-      queries,
-      intakeScheduleLines: intakeLines,
-    });
-
-    input.searchAttempts.push({
-      query: queries.join(" | "),
-      source: "intake-openai-research",
-      results: researched,
-      timestamp: new Date().toISOString(),
-      success: researched.length > 0,
-      notes:
-        intakeLines.length > 0
-          ? `OpenAI web research using ${intakeLines.length} intake evidence line(s) from schedule PDF.`
-          : "OpenAI web research using schedule model and manufacturer.",
-    });
-
-    const urls = pdfFirst(researched.map((result) => result.url));
-    for (const url of urls.slice(0, 10)) {
-      await tryUrl(url);
-      if (isOemEvidenceComplete(input.accumulator)) return;
-    }
-  }
-
+  await runIntakeOpenAiSpecSearch(input, queries, intakeLines, productName);
   if (isOemEvidenceComplete(input.accumulator) || !isOpenAiConfigured()) return;
 
   for (const pageUrl of guessProductPageUrls(input.fixture, input.manufacturerDomain)) {
@@ -142,12 +178,9 @@ export async function runIntakeFirstSpecResearch(input: IntakeSpecResearchInput)
 
   const browseUrl =
     input.accumulator.productPageUrl ??
-    guessProductPageUrls(input.fixture, input.manufacturerDomain)[0] ??
-    (input.manufacturerDomain
-      ? `https://${input.manufacturerDomain.replace(/^www\./, "")}/`
-      : null);
+    guessProductPageUrls(input.fixture, input.manufacturerDomain)[0];
 
-  if (!browseUrl) return;
+  if (!browseUrl || !isQualifyingProductPageUrl(browseUrl)) return;
 
   const llmBrowse = await resolveSpecSheetViaLlmBrowse({
     url: browseUrl,
@@ -186,6 +219,125 @@ export async function runIntakeFirstSpecResearch(input: IntakeSpecResearchInput)
   ]);
 
   for (const url of browseUrls) {
+    await tryUrl(url);
+    if (isOemEvidenceComplete(input.accumulator)) return;
+  }
+}
+
+/** One OpenAI web_search pass + PDF fetches — no LLM browse or product-page guessing. */
+export async function runIntakeOpenAiSpecSearch(
+  input: IntakeSpecResearchInput,
+  queries?: readonly string[],
+  intakeLines?: readonly string[],
+  productName?: string | null
+): Promise<void> {
+  if (isOemEvidenceComplete(input.accumulator) || !isOpenAiConfigured()) return;
+
+  const resolvedQueries =
+    queries ??
+    intakeDrivenSearchQueries({
+      fixture: input.fixture,
+      manufacturer: input.manufacturer,
+      manufacturerDomain: input.manufacturerDomain,
+    });
+  const resolvedLines = intakeLines ?? intakeScheduleEvidenceLines(input.fixture);
+  const resolvedProductName = productName ?? fixtureProductName(input.fixture);
+
+  const tryUrl = async (url: string): Promise<void> => {
+    if (isOemEvidenceComplete(input.accumulator)) return;
+    const outcome = await processSearchCandidate(url, {
+      fixture: input.fixture,
+      manufacturer: input.manufacturer,
+      manufacturerDomain: input.manufacturerDomain,
+      rankTokens: [],
+      fetchOfficial: input.fetchOfficial,
+      accumulator: input.accumulator,
+      parseGuide: input.parseGuide,
+      extractEvidence: input.extractEvidence,
+      validateGuide: input.validateGuide,
+    });
+    if (outcome === "identity_rejected") input.rejectedSources.push(url);
+  };
+
+  if (resolvedQueries.length === 0) return;
+
+  const researched = await searchManufacturerSourcesWithOpenAi({
+    manufacturer: input.manufacturer,
+    model: input.fixture.modelNumberRaw,
+    description: resolvedProductName ?? input.fixture.description,
+    manufacturerDomain: input.manufacturerDomain,
+    queries: resolvedQueries,
+    intakeScheduleLines: resolvedLines,
+  });
+
+  input.searchAttempts.push({
+    query: resolvedQueries.join(" | "),
+    source: "intake-openai-research",
+    results: researched,
+    timestamp: new Date().toISOString(),
+    success: researched.length > 0,
+    notes:
+      resolvedLines.length > 0
+        ? `OpenAI web research using ${resolvedLines.length} intake evidence line(s) from schedule PDF.`
+        : "OpenAI web research using schedule model and manufacturer.",
+  });
+
+  const urls = pdfFirst(researched.map((result) => result.url));
+  for (const url of urls.slice(0, 8)) {
+    await tryUrl(url);
+    if (isOemEvidenceComplete(input.accumulator)) return;
+  }
+
+  if (!isOemEvidenceComplete(input.accumulator)) {
+    await followOpenAiProductPages(input, researched, resolvedProductName ?? null);
+  }
+}
+
+/** Schedule crop + manufacturer → OpenAI visual web search. */
+export async function runIntakeReverseImageSpecSearch(
+  input: IntakeSpecResearchInput & { imagePng: Buffer }
+): Promise<void> {
+  if (isOemEvidenceComplete(input.accumulator) || !isOpenAiConfigured()) return;
+
+  const productName = fixtureProductName(input.fixture);
+  const intakeLines = intakeScheduleEvidenceLines(input.fixture);
+
+  const tryUrl = async (url: string): Promise<void> => {
+    if (isOemEvidenceComplete(input.accumulator)) return;
+    const outcome = await processSearchCandidate(url, {
+      fixture: input.fixture,
+      manufacturer: input.manufacturer,
+      manufacturerDomain: input.manufacturerDomain,
+      rankTokens: [],
+      fetchOfficial: input.fetchOfficial,
+      accumulator: input.accumulator,
+      parseGuide: input.parseGuide,
+      extractEvidence: input.extractEvidence,
+      validateGuide: input.validateGuide,
+    });
+    if (outcome === "identity_rejected") input.rejectedSources.push(url);
+  };
+
+  const researched = await searchManufacturerSourcesWithReferenceImage({
+    manufacturer: input.manufacturer,
+    model: input.fixture.modelNumberRaw,
+    productName: productName ?? input.fixture.description,
+    manufacturerDomain: input.manufacturerDomain,
+    imagePng: input.imagePng,
+    intakeScheduleLines: intakeLines,
+  });
+
+  input.searchAttempts.push({
+    query: `${input.manufacturer} ${productName ?? input.fixture.modelNumberRaw ?? ""} reverse image`.trim(),
+    source: "intake-reverse-image-search",
+    results: researched,
+    timestamp: new Date().toISOString(),
+    success: researched.length > 0,
+    notes: "OpenAI web search using schedule PDF crop for visual product match.",
+  });
+
+  const urls = pdfFirst(researched.map((result) => result.url));
+  for (const url of urls.slice(0, 6)) {
     await tryUrl(url);
     if (isOemEvidenceComplete(input.accumulator)) return;
   }

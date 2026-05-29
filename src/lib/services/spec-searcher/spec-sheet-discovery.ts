@@ -1,6 +1,7 @@
 import {
   allowedDomainsForBrand,
   discoverSpecSheetPdfUrlFromHtml,
+  isManufacturerHtmlErrorPage,
   isManufacturerSearchResultsUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import {
@@ -8,6 +9,14 @@ import {
   scoreProductUrlForTokens,
 } from "@/lib/services/fixtureManufacturerDeterministicSearch.service";
 import type { FetchedSource } from "@/lib/services/spec-searcher/types";
+
+function isErrorHtmlSource(fetched: FetchedSource): boolean {
+  return (
+    fetched.fetchStatus === "ok" &&
+    fetched.mimeType === "text/html" &&
+    isManufacturerHtmlErrorPage(fetched.html ?? fetched.text ?? "")
+  );
+}
 
 export async function enrichSourceWithDiscoveredSpecSheet(input: {
   fetched: FetchedSource;
@@ -61,6 +70,9 @@ export async function enrichSourceWithDiscoveredSpecSheet(input: {
   if (!onSearchPage) {
     const direct = await resolveFromHtml(fetched.html, fetched.url);
     if (direct) return direct;
+    if (isErrorHtmlSource(fetched)) {
+      return { source: fetched };
+    }
     return { source: fetched, productPageUrl: fetched.url };
   }
 

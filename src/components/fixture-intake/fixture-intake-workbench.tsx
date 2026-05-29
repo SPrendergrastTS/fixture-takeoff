@@ -1,23 +1,26 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
-  DatabaseZapIcon,
-  FileSearchIcon,
   Loader2Icon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
-  RefreshCwIcon,
-  SearchIcon,
-  UploadIcon,
+  SparklesIcon,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { GlobalErrorDevReference } from "@/components/dev/global-error-dev-preview";
 import { ErrorState, type ErrorStateAction } from "@/components/ui/error-state";
 import {
   Dialog,
@@ -32,33 +35,38 @@ import {
   CanonicalScheduleFields,
   RawExtractedFieldsCollapsible,
 } from "@/components/fixture-intake/canonical-schedule-fields";
-import { buildCanonicalScheduleFields } from "@/lib/services/fixture-intake/normalize-fixture-attributes.service";
+import { FixtureIntakeEmptyState } from "@/components/fixture-intake/fixture-intake-empty-state";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+  FixtureSeedsColumnVisibilityMenu,
+  FixtureSeedsTable,
+} from "@/components/fixture-intake/fixture-seeds-table";
+import type { VisibilityState } from "@tanstack/react-table";
+import { FixtureFilesTab } from "@/components/fixture-intake/fixture-files-tab";
+import { IntakeDocumentActionsMenu } from "@/components/fixture-intake/intake-document-actions-menu";
+import { IntakeDocumentStatusIndicator } from "@/components/fixture-intake/intake-document-status-indicator";
+import { buildCanonicalScheduleFields } from "@/lib/services/fixture-intake/normalize-fixture-attributes.service";
 import { cn } from "@/lib/utils";
-import type { EvidenceHighlight, ExtractionResult, FixtureSeed, IntakeDocument, SearchTask } from "@/lib/fixture-intake/types";
+import { encodeFixtureIdForUrl } from "@/lib/fixture-intake/fixture-paths";
 import { isFixtureSearchable } from "@/lib/fixture-intake/searchable";
+import { isSpecFindReadyForModelConfigure } from "@/lib/fixture-intake/model-configure-gates";
 import {
   consumePendingIntakeUpload,
   notifyIntakeDocumentsChanged,
   notifyIntakeAgentStarted,
   notifyIntakeAgentStopped,
-  openIntakeUploadDialog,
+  subscribeIntakeDocumentsChanged,
   subscribeIntakeUploadSubmit,
+  subscribeIntakeAgentActivity,
+  isIntakeAgentRunning,
   type IntakeUploadPayload,
 } from "@/lib/fixture-intake/events";
-import type { ResolvedFixture } from "@/lib/services/spec-searcher/types";
+import type { ResolvedFixture, SpecFindResult } from "@/lib/services/spec-searcher/types";
 import {
   buildOrderCodeFromSelections,
   initialOrderCodeSelections,
   orderCodeBuilderSegments,
   resolveSpecSheetDisplayUrl,
+  specSheetOpenUrl,
 } from "@/lib/services/spec-searcher/order-code-builder";
 import { mapFixtureSeedToSpecSearchInput } from "@/lib/services/fixture-intake/spec-search-input.mapper";
 import { intakeScheduleEvidenceLines } from "@/lib/services/spec-searcher/fixture-intake-context";
@@ -77,17 +85,9 @@ type UploadRun = {
   fileName: string;
   document: IntakeDocument | null;
   fixtures: FixtureSeed[];
+  warnings: string[];
   state: "queued" | "uploading" | "extracting" | "complete" | "failed";
   error: string | null;
-};
-
-const statusLabels: Record<string, string> = {
-  ready_for_search: "Ready",
-  approved_for_search: "Approved",
-  missing_required_data: "Missing data",
-  conflicting_data: "Conflict",
-  low_confidence_extraction: "Low confidence",
-  needs_review: "Review",
 };
 
 type AgentRunContext = {
@@ -96,7 +96,7 @@ type AgentRunContext = {
   completedPhases: string[];
   leanSpecSearch: FixtureScheduleLeanSpecSearchProgress | null;
   runComplete: boolean;
-  mode: "extract" | "search";
+  mode: "extract" | "spec-find" | "model-configure";
 };
 
 export function FixtureIntakeWorkbench() {
@@ -107,26 +107,83 @@ export function FixtureIntakeWorkbench() {
   const [isLoadingHistory, setIsLoadingHistory] = React.useState(true);
   const [selectedRunId, setSelectedRunId] = React.useState<string | null>(null);
   const [selectedFixtureId, setSelectedFixtureId] = React.useState<string | null>(null);
-  const [isCreatingTasks, setIsCreatingTasks] = React.useState(false);
+  const [selectedFixtureIds, setSelectedFixtureIds] = React.useState<Set<string>>(() => new Set());
+  const [fixtureSeedColumnVisibility, setFixtureSeedColumnVisibility] =
+    React.useState<VisibilityState>({});
+  const [isRunningSpecFind, setIsRunningSpecFind] = React.useState(false);
+  const [isRunningModelConfigure, setIsRunningModelConfigure] = React.useState(false);
   const [rerunningFixtureId, setRerunningFixtureId] = React.useState<string | null>(null);
+  const [rerunningAgent, setRerunningAgent] = React.useState<"spec-find" | "model-configure" | null>(
+    null
+  );
+  const specFindQueueRef = React.useRef<string[]>([]);
+  const specFindPumpActiveRef = React.useRef(false);
+  const agentActivityRef = React.useRef({
+    isRunningSpecFind: false,
+    isRunningModelConfigure: false,
+    rerunningFixtureId: null as string | null,
+  });
+  const [specFindQueuedIds, setSpecFindQueuedIds] = React.useState<string[]>([]);
   const [taskMessage, setTaskMessage] = React.useState<string | null>(null);
+  const [specFindResults, setSpecFindResults] = React.useState<SpecFindResult[]>([]);
   const [searchResults, setSearchResults] = React.useState<ResolvedFixture[]>([]);
   const [orderCodeSelections, setOrderCodeSelections] = React.useState<
     Record<string, Record<string, string>>
   >({});
   const [agentRun, setAgentRun] = React.useState<AgentRunContext | null>(null);
+  const [, setAgentActivityVersion] = React.useState(0);
+
+  React.useEffect(() => {
+    return subscribeIntakeAgentActivity(() => {
+      setAgentActivityVersion((version) => version + 1);
+    });
+  }, []);
 
   const targetDocumentId = searchParams.get("documentId");
   const isDetailOpen = searchParams.get("details") !== "closed";
-  const showGlobalErrorDev = searchParams.get("devGlobalError") === "1";
+  const showIntakeHome = !targetDocumentId;
   const selectedRunKey = targetDocumentId ?? selectedRunId;
-  const selectedRun = runs.find((run) => run.id === selectedRunKey) ?? runs[0] ?? null;
+  const selectedRun =
+    runs.find(
+      (run) => run.id === selectedRunKey || run.document?.id === selectedRunKey
+    ) ?? runs[0] ?? null;
   const fixtures = selectedRun?.fixtures ?? [];
+  const extractionWarnings = selectedRun?.warnings ?? [];
   const hasUploads = runs.length > 0;
   const completedWithoutFixtures = selectedRun?.state === "complete" && fixtures.length === 0;
+  const extractCompleteMessage =
+    fixtures.length > 0
+      ? `Extracted ${fixtures.length} fixture seed${fixtures.length === 1 ? "" : "s"}`
+      : "No fixture schedule rows found";
+  const taskMessageTone: "warning" | "destructive" =
+    completedWithoutFixtures && !selectedRun?.error ? "warning" : "destructive";
+  const taskMessageTitle =
+    completedWithoutFixtures && !selectedRun?.error ? "No fixture rows found" : "Something went wrong";
   const selectedFixture =
     fixtures.find((fixture) => fixture.fixtureId === selectedFixtureId) ?? fixtures[0] ?? null;
-  const searchableFixtures = fixtures.filter(isFixtureSearchable);
+  const searchableFixtures = fixtures.filter((fixture) => isFixtureSearchable(fixture));
+  const selectedSearchableFixtures = fixtures.filter(
+    (fixture) => selectedFixtureIds.has(fixture.fixtureId) && searchableFixtures.includes(fixture)
+  );
+  const specFindTargetFixtures =
+    selectedSearchableFixtures.length > 0 ? selectedSearchableFixtures : searchableFixtures;
+  const modelConfigureTargetFixtures = (
+    selectedSearchableFixtures.length > 0 ? selectedSearchableFixtures : fixtures
+  ).filter((fixture) => {
+    const specFind = specFindResults.find((result) => result.fixtureId === fixture.fixtureId);
+    return specFind != null && isSpecFindReadyForModelConfigure(specFind);
+  });
+  const tableTitle =
+    selectedRun?.document?.projectName?.trim() ||
+    selectedRun?.document?.filename ||
+    selectedRun?.fileName ||
+    "Fixture seeds";
+  const selectedDocumentId = selectedRun?.document?.id ?? null;
+  const isSelectedDocumentAgentRunning =
+    selectedDocumentId != null &&
+    (isIntakeAgentRunning(selectedDocumentId) ||
+      selectedRun?.state === "uploading" ||
+      selectedRun?.state === "extracting");
 
   React.useEffect(() => {
     for (const result of searchResults) {
@@ -139,6 +196,62 @@ export function FixtureIntakeWorkbench() {
       });
     }
   }, [searchResults]);
+
+  React.useEffect(() => {
+    if (!targetDocumentId) return;
+    const match = runs.find(
+      (run) => run.id === targetDocumentId || run.document?.id === targetDocumentId
+    );
+    if (match) setSelectedRunId(match.id);
+  }, [targetDocumentId, runs]);
+
+  React.useEffect(() => {
+    agentActivityRef.current = {
+      isRunningSpecFind,
+      isRunningModelConfigure,
+      rerunningFixtureId,
+    };
+  }, [isRunningSpecFind, isRunningModelConfigure, rerunningFixtureId]);
+
+  function syncSpecFindQueueState() {
+    setSpecFindQueuedIds([...specFindQueueRef.current]);
+  }
+
+  function setAgentActivityRef(patch: Partial<typeof agentActivityRef.current>) {
+    agentActivityRef.current = { ...agentActivityRef.current, ...patch };
+  }
+
+  function isSpecFindAgentBusy() {
+    return (
+      agentActivityRef.current.isRunningSpecFind ||
+      agentActivityRef.current.isRunningModelConfigure ||
+      agentActivityRef.current.rerunningFixtureId !== null
+    );
+  }
+
+  async function pumpSpecFindQueue() {
+    if (specFindPumpActiveRef.current) return;
+    specFindPumpActiveRef.current = true;
+    try {
+      while (specFindQueueRef.current.length > 0) {
+        if (isSpecFindAgentBusy()) return;
+        const fixtureId = specFindQueueRef.current.shift();
+        if (!fixtureId) return;
+        syncSpecFindQueueState();
+        await executeFixtureSpecFind(fixtureId);
+      }
+    } finally {
+      specFindPumpActiveRef.current = false;
+      syncSpecFindQueueState();
+      if (specFindQueueRef.current.length > 0 && !isSpecFindAgentBusy()) {
+        void pumpSpecFindQueue();
+      }
+    }
+  }
+
+  function scheduleSpecFindQueuePump() {
+    void pumpSpecFindQueue();
+  }
 
   function handleOrderCodeSelectionChange(
     fixtureId: string,
@@ -153,101 +266,240 @@ export function FixtureIntakeWorkbench() {
     });
   }
 
+  function handleFixtureUpdated(updated: FixtureSeed) {
+    setRuns((current) =>
+      current.map((run) => ({
+        ...run,
+        fixtures: run.fixtures.map((fixture) =>
+          fixture.fixtureId === updated.fixtureId ? updated : fixture
+        ),
+      }))
+    );
+    notifyIntakeDocumentsChanged();
+  }
+
   const activePipelineRun =
     runs.find((run) => run.state === "uploading" || run.state === "extracting") ?? null;
 
   const thinkingSteps = React.useMemo(() => {
+    const pipelineOptions = { pipelineMode: "workbench" as const };
     if (agentRun) {
       return buildLeanExtractionThinkingSteps(
         agentRun.step,
         agentRun.status,
         agentRun.completedPhases,
-        agentRun.leanSpecSearch
+        agentRun.leanSpecSearch,
+        pipelineOptions
       );
     }
     if (activePipelineRun?.state === "uploading") {
-      return buildLeanExtractionThinkingSteps("intake:classify", "running", [], null);
+      return buildLeanExtractionThinkingSteps("intake:classify", "running", [], null, pipelineOptions);
     }
     if (activePipelineRun?.state === "extracting") {
-      return buildLeanExtractionThinkingSteps("intake:extract", "running", [], null);
+      return buildLeanExtractionThinkingSteps("intake:extract", "running", [], null, pipelineOptions);
     }
-    if (isCreatingTasks) {
-      return buildLeanExtractionThinkingSteps("spec-search:plan", "running", ["intake"], null);
+    if (isRunningSpecFind) {
+      return buildLeanExtractionThinkingSteps("spec-find:plan", "running", ["intake"], null, pipelineOptions);
+    }
+    if (isRunningModelConfigure) {
+      return buildLeanExtractionThinkingSteps(
+        "model-configure:parse",
+        "running",
+        ["intake", "spec-find"],
+        null,
+        pipelineOptions
+      );
     }
     return [];
-  }, [agentRun, activePipelineRun?.state, isCreatingTasks]);
+  }, [agentRun, activePipelineRun?.state, isRunningSpecFind, isRunningModelConfigure]);
 
   const isPipelineRunning =
     agentRun?.status === "running" ||
-    isCreatingTasks ||
+    isRunningSpecFind ||
+    isRunningModelConfigure ||
     Boolean(activePipelineRun);
+
+  const recentProjects = React.useMemo(
+    () =>
+      runs
+        .filter((run) => run.document?.id)
+        .slice(0, 5)
+        .map((run) => ({
+          document: run.document!,
+          title: run.document!.projectName?.trim() || run.document!.filename,
+          fixtureCount: run.fixtures.length,
+        })),
+    [runs]
+  );
 
   const showThinkingInsteadOfGrid =
     activePipelineRun?.state === "uploading" ||
-    activePipelineRun?.state === "extracting" ||
-    isCreatingTasks;
+    activePipelineRun?.state === "extracting";
+
+  const showIntakeEmptyState =
+    showIntakeHome && !isLoadingHistory && !showThinkingInsteadOfGrid && !isPipelineRunning;
+
   const displayThinkingSteps =
     thinkingSteps.length > 0
       ? thinkingSteps
       : isPipelineRunning
-        ? buildLeanExtractionThinkingSteps("intake:extract", "running", [], null)
+        ? buildLeanExtractionThinkingSteps("intake:extract", "running", [], null, {
+            pipelineMode: "workbench",
+          })
         : [];
 
-  const showCompletedAgentSummary = Boolean(
-    agentRun?.runComplete && displayThinkingSteps.length > 0 && !isPipelineRunning
+  const loadSeqRef = React.useRef(0);
+  const uploadInFlightRef = React.useRef(false);
+
+  const mergeRunsFromServer = React.useCallback(
+    (current: UploadRun[], history: ExtractionResult[]): UploadRun[] => {
+      const hydratedRuns = history.map((item) => ({
+        id: item.document.id,
+        fileName: item.document.filename,
+        document: item.document,
+        fixtures: item.fixtures,
+        warnings: item.warnings ?? [],
+        state: item.document.status === "extracted" ? "complete" : "queued",
+        error: null,
+      })) satisfies UploadRun[];
+
+      const serverDocumentIds = new Set(
+        hydratedRuns.flatMap((run) => [run.id, run.document?.id].filter(Boolean) as string[])
+      );
+      const inFlightRuns = current.filter(
+        (run) =>
+          (run.state === "uploading" || run.state === "extracting") &&
+          !serverDocumentIds.has(run.id) &&
+          !(run.document?.id && serverDocumentIds.has(run.document.id))
+      );
+
+      const merged = [...inFlightRuns];
+      for (const serverRun of hydratedRuns) {
+        const localMatch = current.find(
+          (run) =>
+            run.id === serverRun.id ||
+            run.document?.id === serverRun.id ||
+            run.id === serverRun.document?.id
+        );
+        if (localMatch?.state === "extracting" && serverRun.state !== "complete") {
+          merged.push({ ...serverRun, state: "extracting" });
+          continue;
+        }
+        if (
+          localMatch &&
+          localMatch.fixtures.length > serverRun.fixtures.length
+        ) {
+          merged.push({
+            ...serverRun,
+            fixtures: localMatch.fixtures,
+            warnings: localMatch.warnings.length > 0 ? localMatch.warnings : serverRun.warnings,
+            state: localMatch.state,
+          });
+          continue;
+        }
+        merged.push(serverRun);
+      }
+
+      return merged;
+    },
+    []
   );
 
-  React.useEffect(() => {
-    let cancelled = false;
+  const hydrateAgentResults = React.useCallback(async (documentId: string) => {
+    try {
+      const response = await fetch(
+        `/api/fixture-intake/documents/${encodeURIComponent(documentId)}/agent-results`,
+        { cache: "no-store" }
+      );
+      if (!response.ok) return;
+      const payload = await readJson<{
+        specFindResults?: SpecFindResult[];
+        modelConfigureResults?: ResolvedFixture[];
+      }>(response);
+      setSpecFindResults((current) =>
+        mergeSpecFindResults(current, payload.specFindResults ?? [])
+      );
+      setSearchResults((current) =>
+        mergeSearchResults(current, payload.modelConfigureResults ?? [])
+      );
+    } catch {
+      // Ignore hydration failures; user can re-run spec find.
+    }
+  }, []);
 
-    async function loadHistory() {
-      setIsLoadingHistory(true);
-      try {
-        const response = await fetch("/api/fixture-intake/documents", { cache: "no-store" });
-        const history = await readJson<ExtractionResult[]>(response);
-        if (cancelled) return;
-        const hydratedRuns = history.map((item) => ({
-          id: item.document.id,
-          fileName: item.document.filename,
-          document: item.document,
-          fixtures: item.fixtures,
-          state: item.document.status === "extracted" ? "complete" : "queued",
-          error: null,
-        })) satisfies UploadRun[];
-        setRuns(hydratedRuns);
+  const refreshRunsFromServer = React.useCallback(async () => {
+    if (uploadInFlightRef.current) return;
+    const seq = ++loadSeqRef.current;
+    setIsLoadingHistory(true);
+    try {
+      const response = await fetch("/api/fixture-intake/documents", { cache: "no-store" });
+      const history = await readJson<ExtractionResult[]>(response);
+      if (seq !== loadSeqRef.current) return;
+      setRuns((current) => mergeRunsFromServer(current, history));
+      const urlDocumentId = new URLSearchParams(window.location.search).get("documentId");
+      setSelectedRunId((current) => {
+        if (current) return current;
+        const hydratedRuns = mergeRunsFromServer([], history);
+        const initialRun =
+          hydratedRuns.find(
+            (run) => run.id === urlDocumentId || run.document?.id === urlDocumentId
+          ) ?? hydratedRuns[0] ?? null;
+        return initialRun?.id ?? null;
+      });
+      setSelectedFixtureId((current) => {
+        if (current) return current;
+        const hydratedRuns = mergeRunsFromServer([], history);
         const urlDocumentId = new URLSearchParams(window.location.search).get("documentId");
         const initialRun =
-          hydratedRuns.find((run) => run.id === urlDocumentId) ?? hydratedRuns[0] ?? null;
-        setSelectedRunId(initialRun?.id ?? null);
-        setSelectedFixtureId(initialRun?.fixtures[0]?.fixtureId ?? null);
-      } catch (error) {
-        if (!cancelled) {
-          const message = error instanceof Error ? error.message : "Could not load intake history.";
-          setTaskMessage(message);
-        }
-      } finally {
-        if (!cancelled) setIsLoadingHistory(false);
-      }
+          hydratedRuns.find(
+            (run) => run.id === urlDocumentId || run.document?.id === urlDocumentId
+          ) ?? hydratedRuns[0] ?? null;
+        return initialRun?.fixtures[0]?.fixtureId ?? null;
+      });
+    } catch (error) {
+      if (seq !== loadSeqRef.current) return;
+      const message = error instanceof Error ? error.message : "Could not load intake history.";
+      setTaskMessage(message);
+    } finally {
+      if (seq === loadSeqRef.current) setIsLoadingHistory(false);
     }
+  }, [mergeRunsFromServer]);
 
-    void loadHistory();
+  React.useEffect(() => {
+    const documentId = targetDocumentId ?? selectedRun?.document?.id ?? null;
+    if (!documentId || isLoadingHistory) return;
+    void hydrateAgentResults(documentId);
+  }, [targetDocumentId, selectedRun?.document?.id, isLoadingHistory, hydrateAgentResults]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  React.useEffect(() => {
+    void refreshRunsFromServer();
+    return subscribeIntakeDocumentsChanged(() => {
+      void refreshRunsFromServer();
+    });
+  }, [refreshRunsFromServer]);
 
   async function processUpload({ files, projectName }: IntakeUploadPayload) {
     if (files.length === 0) return;
 
-    for (const file of files) {
-      const localId = crypto.randomUUID();
+    uploadInFlightRef.current = true;
+
+    try {
+      for (const file of files) {
+        const localId = crypto.randomUUID();
       router.replace(pathname, { scroll: false });
       setSearchResults([]);
       setTaskMessage(null);
       setRuns((current) => [
         ...current,
-        { id: localId, fileName: file.name, document: null, fixtures: [], state: "uploading", error: null },
+        {
+          id: localId,
+          fileName: file.name,
+          document: null,
+          fixtures: [],
+          warnings: [],
+          state: "uploading",
+          error: null,
+        },
       ]);
       setSelectedRunId(localId);
       setAgentRun({
@@ -271,7 +523,6 @@ export function FixtureIntakeWorkbench() {
         });
         const document = await readJson<IntakeDocument>(uploadResponse);
         activeDocumentId = document.id;
-        notifyIntakeDocumentsChanged();
         notifyIntakeAgentStarted(document.id);
         setSelectedRunId(localId);
         setRuns((current) =>
@@ -301,14 +552,16 @@ export function FixtureIntakeWorkbench() {
           runComplete: false,
         });
         const extracted = await readJson<ExtractionResult>(extractResponse);
+        loadSeqRef.current += 1;
         setRuns((current) =>
           current.map((run) =>
-            run.id === localId
+            run.id === localId || run.document?.id === document.id
               ? {
                   ...run,
                   id: extracted.document.id,
                   document: extracted.document,
                   fixtures: extracted.fixtures,
+                  warnings: extracted.warnings ?? [],
                   state: "complete",
                 }
               : run
@@ -316,7 +569,6 @@ export function FixtureIntakeWorkbench() {
         );
         setSelectedRunId(extracted.document.id);
         setSelectedFixtureId((current) => current ?? extracted.fixtures[0]?.fixtureId ?? null);
-        notifyIntakeDocumentsChanged();
         router.replace(
           `/intake?documentId=${encodeURIComponent(extracted.document.id)}`,
           { scroll: false }
@@ -324,11 +576,18 @@ export function FixtureIntakeWorkbench() {
         setAgentRun({
           mode: "extract",
           step: "done:ready",
-          status: "succeeded",
+          status: extracted.fixtures.length > 0 ? "succeeded" : "failed",
           completedPhases: ["intake"],
           leanSpecSearch: null,
           runComplete: true,
         });
+        if (extracted.fixtures.length === 0) {
+          const warningText =
+            extracted.warnings?.[0] ??
+            extracted.document.classificationReason ??
+            "No fixture schedule rows were found in this document.";
+          setTaskMessage(warningText);
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : "Upload failed.";
         setRuns((current) =>
@@ -348,6 +607,10 @@ export function FixtureIntakeWorkbench() {
       } finally {
         if (activeDocumentId) notifyIntakeAgentStopped(activeDocumentId);
       }
+    }
+    } finally {
+      uploadInFlightRef.current = false;
+      notifyIntakeDocumentsChanged();
     }
   }
 
@@ -389,6 +652,7 @@ export function FixtureIntakeWorkbench() {
         { method: "POST" }
       );
       const extracted = await readJson<ExtractionResult>(extractResponse);
+      loadSeqRef.current += 1;
       setRuns((current) =>
         current.map((run) =>
           run.id === documentId || run.document?.id === documentId
@@ -397,6 +661,7 @@ export function FixtureIntakeWorkbench() {
                 id: extracted.document.id,
                 document: extracted.document,
                 fixtures: extracted.fixtures,
+                warnings: extracted.warnings ?? [],
                 state: "complete",
                 error: null,
               }
@@ -405,15 +670,21 @@ export function FixtureIntakeWorkbench() {
       );
       setSelectedRunId(extracted.document.id);
       setSelectedFixtureId(extracted.fixtures[0]?.fixtureId ?? null);
-      notifyIntakeDocumentsChanged();
       setAgentRun({
         mode: "extract",
         step: "done:ready",
-        status: "succeeded",
+        status: extracted.fixtures.length > 0 ? "succeeded" : "failed",
         completedPhases: ["intake"],
         leanSpecSearch: null,
         runComplete: true,
       });
+      if (extracted.fixtures.length === 0) {
+        const warningText =
+          extracted.warnings?.[0] ??
+          extracted.document.classificationReason ??
+          "No fixture schedule rows were found in this document.";
+        setTaskMessage(warningText);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Extraction failed.";
       setRuns((current) =>
@@ -434,29 +705,30 @@ export function FixtureIntakeWorkbench() {
       setTaskMessage(message);
     } finally {
       notifyIntakeAgentStopped(documentId);
+      notifyIntakeDocumentsChanged();
     }
   }
 
-  async function runSpecSearchForFixtures(
-    fixtureIds: string[],
+  async function runSpecFindForFixtures(
+    targetFixtures: FixtureSeed[],
     options: { trackAgentRun?: boolean } = {}
   ) {
     const trackAgentRun = options.trackAgentRun ?? false;
-    const seeds = fixtures.filter((fixture) => fixtureIds.includes(fixture.fixtureId));
+    const fixtureIds = targetFixtures.map((fixture) => fixture.fixtureId);
     const searchDocumentId = selectedRun?.document?.id ?? selectedRunKey;
 
     if (trackAgentRun) {
       if (searchDocumentId) notifyIntakeAgentStarted(searchDocumentId);
       setAgentRun({
-        mode: "search",
-        step: "spec-search:plan",
+        mode: "spec-find",
+        step: "spec-find:plan",
         status: "running",
         completedPhases: ["intake"],
         leanSpecSearch: {
-          tags: seeds.map((fixture) => fixture.tag?.trim() || fixture.fixtureId),
-          total: seeds.length,
+          tags: targetFixtures.map((fixture) => fixture.tag?.trim() || fixture.fixtureId),
+          total: targetFixtures.length,
           fixturePhases: Object.fromEntries(
-            seeds.map((fixture) => [
+            targetFixtures.map((fixture) => [
               fixture.tag?.trim() || fixture.fixtureId,
               "pending" as const,
             ])
@@ -467,12 +739,12 @@ export function FixtureIntakeWorkbench() {
       });
     }
 
-    const response = await fetch("/api/fixture-intake/search-tasks/run", {
+    const response = await fetch("/api/fixture-intake/spec-find/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         fixtureIds,
-        fixtureSeeds: seeds.length > 0 ? seeds : undefined,
+        fixtureSeeds: targetFixtures,
       }),
     });
 
@@ -480,13 +752,16 @@ export function FixtureIntakeWorkbench() {
       throw new Error(await readErrorMessage(response));
     }
     if (!response.body) {
-      throw new Error("Spec search stream did not start.");
+      throw new Error("Spec find stream did not start.");
     }
 
-    const payload = await consumeSpecSearchStream(response.body, (progress) => {
+    const payload = await consumeAgentStream(response.body, (progress) => {
+      if (progress.result) {
+        setSpecFindResults((current) => mergeSpecFindResults(current, [progress.result!]));
+      }
       if (!trackAgentRun) return;
       setAgentRun({
-        mode: "search",
+        mode: "spec-find",
         step: progress.step,
         status: "running",
         completedPhases: progress.completedPhases,
@@ -495,15 +770,15 @@ export function FixtureIntakeWorkbench() {
       });
     });
 
-    setSearchResults((current) => mergeSearchResults(current, payload.results));
+    setSpecFindResults((current) => mergeSpecFindResults(current, payload.results as SpecFindResult[]));
 
     if (trackAgentRun) {
       setTaskMessage(null);
       setAgentRun({
-        mode: "search",
+        mode: "spec-find",
         step: "done:ready",
         status: "succeeded",
-        completedPhases: ["intake", "spec-search"],
+        completedPhases: ["intake", "spec-find"],
         leanSpecSearch: payload.finalProgress,
         runComplete: true,
       });
@@ -512,59 +787,285 @@ export function FixtureIntakeWorkbench() {
     return payload;
   }
 
-  async function rerunFixtureSearch(fixtureId: string) {
+  async function runModelConfigureForFixtures(
+    targetFixtures: FixtureSeed[],
+    options: { trackAgentRun?: boolean; specFindResults?: SpecFindResult[] } = {}
+  ) {
+    const trackAgentRun = options.trackAgentRun ?? false;
+    const fixtureIds = targetFixtures.map((fixture) => fixture.fixtureId);
+    const searchDocumentId = selectedRun?.document?.id ?? selectedRunKey;
+    const sourceSpecFind = options.specFindResults ?? specFindResults;
+    const relevantSpecFind = sourceSpecFind.filter((result) =>
+      fixtureIds.includes(result.fixtureId)
+    );
+
+    if (trackAgentRun) {
+      if (searchDocumentId) notifyIntakeAgentStarted(searchDocumentId);
+      setAgentRun({
+        mode: "model-configure",
+        step: "model-configure:parse",
+        status: "running",
+        completedPhases: ["intake", "spec-find"],
+        leanSpecSearch: {
+          tags: targetFixtures.map((fixture) => fixture.tag?.trim() || fixture.fixtureId),
+          total: targetFixtures.length,
+          fixturePhases: Object.fromEntries(
+            targetFixtures.map((fixture) => [
+              fixture.tag?.trim() || fixture.fixtureId,
+              "pending" as const,
+            ])
+          ),
+          fixtureDetails: {},
+        },
+        runComplete: false,
+      });
+    }
+
+    const response = await fetch("/api/fixture-intake/model-configure/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        fixtureIds,
+        fixtureSeeds: targetFixtures,
+        specFindResults: relevantSpecFind,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(await readErrorMessage(response));
+    }
+    if (!response.body) {
+      throw new Error("Model configure stream did not start.");
+    }
+
+    const payload = await consumeAgentStream(response.body, (progress) => {
+      if (!trackAgentRun) return;
+      setAgentRun({
+        mode: "model-configure",
+        step: progress.step,
+        status: "running",
+        completedPhases: progress.completedPhases,
+        leanSpecSearch: progress.leanSpecSearch,
+        runComplete: false,
+      });
+    });
+
+    setSearchResults((current) =>
+      mergeSearchResults(current, payload.results as ResolvedFixture[])
+    );
+
+    if (trackAgentRun) {
+      setTaskMessage(null);
+      setAgentRun({
+        mode: "model-configure",
+        step: "done:ready",
+        status: "succeeded",
+        completedPhases: ["intake", "spec-find", "model-configure"],
+        leanSpecSearch: payload.finalProgress,
+        runComplete: true,
+      });
+    }
+
+    return payload;
+  }
+
+  async function executeFixtureSpecFind(fixtureId: string) {
     const fixture = fixtures.find((item) => item.fixtureId === fixtureId);
     if (!fixture) {
       setTaskMessage("Fixture not found in the current upload.");
       return;
     }
-    if (!isFixtureSearchable(fixture)) {
+    if (!searchableFixtures.includes(fixture)) {
       setTaskMessage(
-        `${fixture.tag?.trim() || fixtureId} needs a tag plus manufacturer, model, or description before spec search can run.`
+        `${fixture.tag?.trim() || fixtureId} needs a tag plus manufacturer, model, or description before spec find can run.`
       );
       return;
     }
 
     setTaskMessage(null);
     setRerunningFixtureId(fixtureId);
+    setRerunningAgent("spec-find");
+    setAgentActivityRef({ rerunningFixtureId: fixtureId });
 
     try {
-      await runSpecSearchForFixtures([fixtureId]);
+      await runSpecFindForFixtures([fixture]);
     } catch (error) {
       const message =
-        error instanceof Error ? error.message : "Could not rerun spec search for this fixture.";
+        error instanceof Error ? error.message : "Could not rerun spec find for this fixture.";
       setTaskMessage(message);
       setAgentRun((current) =>
         current ? { ...current, status: "failed", runComplete: true } : null
       );
     } finally {
       setRerunningFixtureId(null);
+      setRerunningAgent(null);
+      setAgentActivityRef({ rerunningFixtureId: null });
+      scheduleSpecFindQueuePump();
     }
   }
 
-  async function createSearchTasks() {
+  async function requestFixtureSpecFind(fixtureId: string) {
+    const fixture = fixtures.find((item) => item.fixtureId === fixtureId);
+    if (!fixture) {
+      setTaskMessage("Fixture not found in the current upload.");
+      return;
+    }
+    if (!searchableFixtures.includes(fixture)) {
+      setTaskMessage(
+        `${fixture.tag?.trim() || fixtureId} needs a tag plus manufacturer, model, or description before spec find can run.`
+      );
+      return;
+    }
+    if (rerunningFixtureId === fixtureId && rerunningAgent === "spec-find") return;
+    if (specFindQueueRef.current.includes(fixtureId)) return;
+
+    if (isSpecFindAgentBusy()) {
+      specFindQueueRef.current.push(fixtureId);
+      syncSpecFindQueueState();
+      return;
+    }
+
+    await executeFixtureSpecFind(fixtureId);
+  }
+
+  async function rerunFixtureModelConfigure(fixtureId: string) {
+    const fixture = fixtures.find((item) => item.fixtureId === fixtureId);
+    const specFind = specFindResults.find((result) => result.fixtureId === fixtureId);
+    if (!fixture || !specFind) {
+      setTaskMessage("Run Find spec sheets for this fixture first.");
+      return;
+    }
+    if (!isSpecFindReadyForModelConfigure(specFind)) {
+      setTaskMessage("Spec find did not locate enough OEM evidence to determine an order code.");
+      return;
+    }
+
     setTaskMessage(null);
-    setSearchResults([]);
-    setIsCreatingTasks(true);
-    router.replace(pathname, { scroll: false });
+    setRerunningFixtureId(fixtureId);
+    setRerunningAgent("model-configure");
+    setAgentActivityRef({ rerunningFixtureId: fixtureId });
 
     try {
-      await runSpecSearchForFixtures(
-        searchableFixtures.map((fixture) => fixture.fixtureId),
-        { trackAgentRun: true }
-      );
+      await runModelConfigureForFixtures([fixture]);
     } catch (error) {
       const message =
-        error instanceof Error ? error.message : "Could not run spec search.";
+        error instanceof Error ? error.message : "Could not rerun model configure for this fixture.";
       setTaskMessage(message);
       setAgentRun((current) =>
         current ? { ...current, status: "failed", runComplete: true } : null
       );
     } finally {
-      setIsCreatingTasks(false);
+      setRerunningFixtureId(null);
+      setRerunningAgent(null);
+      setAgentActivityRef({ rerunningFixtureId: null });
+      scheduleSpecFindQueuePump();
+    }
+  }
+
+  async function runSpecFindBatch() {
+    setTaskMessage(null);
+    setIsRunningSpecFind(true);
+    setAgentActivityRef({ isRunningSpecFind: true });
+
+    try {
+      await runSpecFindForFixtures(specFindTargetFixtures, { trackAgentRun: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not find spec sheets.";
+      setTaskMessage(message);
+      setAgentRun((current) =>
+        current ? { ...current, status: "failed", runComplete: true } : null
+      );
+    } finally {
+      setIsRunningSpecFind(false);
+      setAgentActivityRef({ isRunningSpecFind: false });
       const searchDocumentId = selectedRun?.document?.id ?? selectedRunKey;
       if (searchDocumentId) notifyIntakeAgentStopped(searchDocumentId);
+      scheduleSpecFindQueuePump();
     }
+  }
+
+  async function runModelConfigureBatch() {
+    setTaskMessage(null);
+    setIsRunningModelConfigure(true);
+    setAgentActivityRef({ isRunningModelConfigure: true });
+
+    try {
+      await runModelConfigureForFixtures(modelConfigureTargetFixtures, { trackAgentRun: true });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Could not determine order codes.";
+      setTaskMessage(message);
+      setAgentRun((current) =>
+        current ? { ...current, status: "failed", runComplete: true } : null
+      );
+    } finally {
+      setIsRunningModelConfigure(false);
+      setAgentActivityRef({ isRunningModelConfigure: false });
+      const searchDocumentId = selectedRun?.document?.id ?? selectedRunKey;
+      if (searchDocumentId) notifyIntakeAgentStopped(searchDocumentId);
+      scheduleSpecFindQueuePump();
+    }
+  }
+
+  async function runAiRefreshForSelected() {
+    if (selectedSearchableFixtures.length === 0) return;
+
+    setTaskMessage(null);
+    setIsRunningSpecFind(true);
+    setAgentActivityRef({ isRunningSpecFind: true });
+
+    const searchDocumentId = selectedRun?.document?.id ?? selectedRunKey;
+
+    try {
+      const specPayload = await runSpecFindForFixtures(selectedSearchableFixtures, {
+        trackAgentRun: true,
+      });
+      const specResults = (specPayload.results ?? []) as SpecFindResult[];
+      const modelTargets = selectedSearchableFixtures.filter((fixture) => {
+        const specFind = specResults.find((result) => result.fixtureId === fixture.fixtureId);
+        return specFind != null && isSpecFindReadyForModelConfigure(specFind);
+      });
+
+      setIsRunningSpecFind(false);
+      setAgentActivityRef({ isRunningSpecFind: false });
+
+      if (modelTargets.length > 0) {
+        setIsRunningModelConfigure(true);
+        setAgentActivityRef({ isRunningModelConfigure: true });
+        await runModelConfigureForFixtures(modelTargets, {
+          trackAgentRun: true,
+          specFindResults: specResults,
+        });
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Could not refresh selected fixtures.";
+      setTaskMessage(message);
+      setAgentRun((current) =>
+        current ? { ...current, status: "failed", runComplete: true } : null
+      );
+    } finally {
+      setIsRunningSpecFind(false);
+      setIsRunningModelConfigure(false);
+      setAgentActivityRef({ isRunningSpecFind: false, isRunningModelConfigure: false });
+      if (searchDocumentId) notifyIntakeAgentStopped(searchDocumentId);
+      scheduleSpecFindQueuePump();
+    }
+  }
+
+  function toggleFixtureSelection(fixtureId: string, checked: boolean) {
+    setSelectedFixtureIds((current) => {
+      const next = new Set(current);
+      if (checked) next.add(fixtureId);
+      else next.delete(fixtureId);
+      return next;
+    });
+  }
+
+  function toggleSelectAllSearchable(checked: boolean) {
+    setSelectedFixtureIds(
+      checked ? new Set(searchableFixtures.map((fixture) => fixture.fixtureId)) : new Set()
+    );
   }
 
   function toggleDetails() {
@@ -580,116 +1081,77 @@ export function FixtureIntakeWorkbench() {
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
 
-  function toggleGlobalErrorDev() {
-    const nextParams = new URLSearchParams(searchParams);
-
-    if (showGlobalErrorDev) {
-      nextParams.delete("devGlobalError");
-    } else {
-      nextParams.set("devGlobalError", "1");
-    }
-
-    const query = nextParams.toString();
-    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
-  }
-
   function retryFromTaskMessage() {
     if (agentRun?.mode === "extract" && selectedRun?.document?.id) {
       void extractExistingDocument(selectedRun.document.id);
       return;
     }
-    if (searchableFixtures.length > 0) {
-      void createSearchTasks();
+    if (specFindTargetFixtures.length > 0) {
+      void runSpecFindBatch();
     }
   }
 
   function taskMessageActions(): ErrorStateAction[] {
-    if (isPipelineRunning || isCreatingTasks) return [];
+    if (isPipelineRunning || isRunningSpecFind || isRunningModelConfigure) return [];
     if (agentRun?.mode === "extract" && selectedRun?.document?.id) {
       return [{ label: "Retry extraction", onClick: retryFromTaskMessage, variant: "default" }];
     }
-    if (searchableFixtures.length > 0) {
-      return [{ label: "Retry search", onClick: retryFromTaskMessage, variant: "default" }];
+    if (agentRun?.mode === "spec-find" && specFindTargetFixtures.length > 0) {
+      return [{ label: "Retry spec find", onClick: retryFromTaskMessage, variant: "default" }];
+    }
+    if (agentRun?.mode === "model-configure" && modelConfigureTargetFixtures.length > 0) {
+      return [
+        { label: "Retry model configure", onClick: retryFromTaskMessage, variant: "default" },
+      ];
+    }
+    if (specFindTargetFixtures.length > 0) {
+      return [{ label: "Retry spec find", onClick: retryFromTaskMessage, variant: "default" }];
     }
     return [];
   }
 
+  const isAgentBusy =
+    isRunningSpecFind || isRunningModelConfigure || rerunningFixtureId !== null;
+  const selectedIsSpecFindRunning =
+    selectedFixture != null &&
+    rerunningFixtureId === selectedFixture.fixtureId &&
+    rerunningAgent === "spec-find";
+  const selectedIsSpecFindQueued =
+    selectedFixture != null && specFindQueuedIds.includes(selectedFixture.fixtureId);
+  const selectedCanRequestSpecFind =
+    selectedFixture != null &&
+    searchableFixtures.includes(selectedFixture) &&
+    !selectedIsSpecFindRunning &&
+    !selectedIsSpecFindQueued;
+  const runningSpecFindFixtureIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    if (rerunningFixtureId && rerunningAgent === "spec-find") {
+      ids.add(rerunningFixtureId);
+    }
+    if (isRunningSpecFind) {
+      for (const fixture of specFindTargetFixtures) {
+        const key = fixture.tag?.trim() || fixture.fixtureId;
+        const phase = agentRun?.leanSpecSearch?.fixturePhases[key];
+        const hasResult = specFindResults.some((result) => result.fixtureId === fixture.fixtureId);
+        if (!phase || phase === "pending" || phase === "searching") {
+          ids.add(fixture.fixtureId);
+        } else if (phase === "validating" && !hasResult) {
+          ids.add(fixture.fixtureId);
+        }
+      }
+    }
+    return ids;
+  }, [
+    rerunningFixtureId,
+    rerunningAgent,
+    isRunningSpecFind,
+    specFindTargetFixtures,
+    agentRun?.leanSpecSearch,
+    specFindResults,
+  ]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 md:p-6">
-      <div className="flex shrink-0 flex-col gap-3 pb-4 md:flex-row md:items-center md:justify-between">
-        <div className="min-w-0">
-          <h2 className="text-2xl font-medium leading-8 tracking-tight text-foreground">
-            Fixture intake workbench
-          </h2>
-          <p className="mt-2 text-sm leading-relaxed text-foreground/90">
-            Upload schedules, extract seed records, inspect evidence, and hand ready fixtures to search.
-          </p>
-        </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button
-            variant={showGlobalErrorDev ? "secondary" : "outline"}
-            onClick={toggleGlobalErrorDev}
-          >
-            {showGlobalErrorDev ? "Hide error UI" : "Compare error UI"}
-          </Button>
-          <Button variant="outline" onClick={openIntakeUploadDialog}>
-            <UploadIcon />
-            Upload
-          </Button>
-          <Button
-            disabled={
-              searchableFixtures.length === 0 || isCreatingTasks || rerunningFixtureId !== null
-            }
-            onClick={() => void createSearchTasks()}
-          >
-            {isCreatingTasks ? <Loader2Icon className="animate-spin" /> : <SearchIcon />}
-            {isCreatingTasks
-              ? "Searching..."
-              : `Run spec search${searchableFixtures.length ? ` (${searchableFixtures.length})` : ""}`}
-          </Button>
-        </div>
-      </div>
-
-      {showGlobalErrorDev ? (
-        <div className="shrink-0 rounded-lg border border-dashed border-amber-500/50 bg-amber-50/30 p-4 dark:bg-amber-950/10">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-medium uppercase tracking-wide text-amber-800 dark:text-amber-300">
-              Dev · DefaultGlobalError reference
-            </p>
-            <Button variant="outline" nativeButton={false} render={<Link href="/dev/global-error" />}>
-              Open full page
-            </Button>
-          </div>
-          <div className="grid gap-6 md:grid-cols-2 md:items-start">
-            <div className="min-w-0">
-              <p className="mb-3 text-xs font-medium text-muted-foreground">Workbench header</p>
-              <div className="min-w-0">
-                <h2 className="text-2xl font-medium leading-8 tracking-tight text-foreground">
-                  Fixture intake workbench
-                </h2>
-                <p className="mt-2 text-sm leading-relaxed text-foreground/90">
-                  Upload schedules, extract seed records, inspect evidence, and hand ready fixtures to search.
-                </p>
-                <div className="mt-5 flex flex-wrap gap-2">
-                  <Button variant="outline" type="button" disabled>
-                    <UploadIcon />
-                    Upload
-                  </Button>
-                  <Button type="button" disabled>
-                    <SearchIcon />
-                    Run spec search
-                  </Button>
-                </div>
-              </div>
-            </div>
-            <div className="min-w-0">
-              <p className="mb-3 text-xs font-medium text-muted-foreground">DefaultGlobalError</p>
-              <GlobalErrorDevReference />
-            </div>
-          </div>
-        </div>
-      ) : null}
-
       {showThinkingInsteadOfGrid ? (
         <div className="flex min-h-[min(560px,calc(100dvh-14rem))] flex-1 flex-col py-6">
           <div className="w-full">
@@ -698,20 +1160,26 @@ export function FixtureIntakeWorkbench() {
               runComplete={false}
               defaultExpanded
               ariaLabel={
-                agentRun?.mode === "extract" ? "Document intake progress" : "Spec search progress"
+                agentRun?.mode === "extract"
+                  ? "Document intake progress"
+                  : agentRun?.mode === "spec-find"
+                    ? "Spec find progress"
+                    : "Model configure progress"
               }
               completeMessage={
                 agentRun?.mode === "extract"
-                  ? `Extracted ${fixtures.length} fixture seed${fixtures.length === 1 ? "" : "s"}`
-                  : "Spec search complete"
+                  ? extractCompleteMessage
+                  : agentRun?.mode === "spec-find"
+                    ? "Spec sheets located"
+                    : "Order codes determined"
               }
             />
             {taskMessage ? (
               <div className="mt-3">
                 <ErrorState
                   variant="banner"
-                  tone="destructive"
-                  title="Something went wrong"
+                  tone={taskMessageTone}
+                  title={taskMessageTitle}
                   description={taskMessage}
                   actions={taskMessageActions()}
                 />
@@ -719,78 +1187,123 @@ export function FixtureIntakeWorkbench() {
             ) : null}
           </div>
         </div>
+      ) : isLoadingHistory && showIntakeHome ? (
+        <div className="flex min-h-[min(560px,calc(100dvh-14rem))] flex-1 items-center justify-center">
+          <Loader2Icon className="size-6 animate-spin text-muted-foreground" />
+        </div>
+      ) : showIntakeEmptyState ? (
+        <FixtureIntakeEmptyState
+          busy={Boolean(activePipelineRun)}
+          recentProjects={recentProjects}
+        />
       ) : (
         <>
-          {rerunningFixtureId ? (
-            <div className="flex shrink-0 items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm text-foreground">
-              <Loader2Icon className="size-4 animate-spin" />
-              Rerunning OEM spec search for{" "}
-              {fixtures.find((item) => item.fixtureId === rerunningFixtureId)?.tag?.trim() ||
-                rerunningFixtureId}
-              …
-            </div>
-          ) : null}
-
           {taskMessage ? (
             <ErrorState
               variant="banner"
-              tone="destructive"
-              title="Something went wrong"
+              tone={taskMessageTone}
+              title={taskMessageTitle}
               description={taskMessage}
               actions={taskMessageActions()}
             />
           ) : null}
 
-          {showCompletedAgentSummary ? (
-            <div className="w-full shrink-0">
-              <FixtureExtractionThinkingSteps
-                steps={displayThinkingSteps}
-                runComplete={agentRun!.runComplete}
-                defaultExpanded={false}
-                ariaLabel={
-                  agentRun!.mode === "extract" ? "Document intake summary" : "Spec search summary"
-                }
-                completeMessage={
-                  agentRun!.mode === "extract"
-                    ? `Extracted ${fixtures.length} fixture seed${fixtures.length === 1 ? "" : "s"}`
-                    : "Spec search complete"
-                }
-              />
-            </div>
-          ) : null}
-
           <div
             className={cn(
-              "grid min-h-0 flex-1 gap-4 max-xl:overflow-y-auto",
+              "grid min-h-0 flex-1 max-xl:overflow-y-auto",
               isDetailOpen
-                ? "xl:grid-cols-[minmax(0,1fr)_minmax(360px,440px)] xl:overflow-hidden"
-                : "overflow-hidden xl:grid-cols-[minmax(0,1fr)]"
+                ? "gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(360px,440px)] xl:gap-0 xl:overflow-hidden"
+                : "gap-4 overflow-hidden xl:grid-cols-[minmax(0,1fr)]"
             )}
           >
-            <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border bg-background">
-              <div className="flex shrink-0 flex-col gap-2 border-b px-3 py-2 md:flex-row md:items-center md:justify-between">
-                <div className="flex items-center gap-2 text-sm font-medium">
-                  <DatabaseZapIcon className="size-4" />
-                  Fixture seeds
-                  <Badge variant="outline">{fixtures.length}</Badge>
-                </div>
-                <div className="flex items-center gap-2">
+            <Card
+              className={cn(
+                "flex h-fit min-w-0 flex-col gap-0 self-start overflow-hidden rounded-none bg-transparent py-0 shadow-none ring-0",
+                isDetailOpen && "xl:pr-4"
+              )}
+            >
+              <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0 px-0 pt-3 pb-5">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <IntakeDocumentStatusIndicator
+                      document={selectedRun?.document}
+                      fixtureCount={fixtures.length}
+                      isAgentRunning={isSelectedDocumentAgentRunning}
+                    />
+                    <CardTitle className="min-w-0 flex-1 truncate text-lg leading-none">
+                      {tableTitle}
+                    </CardTitle>
+                    {selectedDocumentId && selectedRun?.document ? (
+                      <IntakeDocumentActionsMenu
+                        documentId={selectedDocumentId}
+                        filename={selectedRun.document.filename}
+                        projectName={selectedRun.document.projectName}
+                        variant="inline"
+                      />
+                    ) : null}
+                  </div>
                   {!taskMessage && fixtures.length > 0 && searchableFixtures.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
+                    <CardDescription>
                       No searchable fixtures — need a tag plus manufacturer, model, or description.
-                    </p>
+                    </CardDescription>
                   ) : null}
-                  <Button variant="outline" size="sm" onClick={toggleDetails}>
-                    {isDetailOpen ? <PanelRightCloseIcon /> : <PanelRightOpenIcon />}
-                    {isDetailOpen ? "Close details" : "Open details"}
-                  </Button>
                 </div>
-              </div>
-              <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-              <FixtureTable
+                <CardAction>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {fixtures.length > 0 ? (
+                      <FixtureSeedsColumnVisibilityMenu
+                        columnVisibility={fixtureSeedColumnVisibility}
+                        onColumnVisibilityChange={setFixtureSeedColumnVisibility}
+                        showQuantityColumn={fixtures.some((fixture) => fixture.quantity != null)}
+                      />
+                    ) : null}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={modelConfigureTargetFixtures.length === 0 || isAgentBusy}
+                      onClick={() => void runModelConfigureBatch()}
+                    >
+                      {isRunningModelConfigure ? (
+                        <Loader2Icon className="animate-spin" />
+                      ) : (
+                        <SparklesIcon />
+                      )}
+                      {isRunningModelConfigure
+                        ? "Determining order codes..."
+                        : `Determine order codes${modelConfigureTargetFixtures.length ? ` (${modelConfigureTargetFixtures.length})` : ""}`}
+                    </Button>
+                    {selectedSearchableFixtures.length > 0 ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={isAgentBusy}
+                        onClick={() => void runAiRefreshForSelected()}
+                      >
+                        {isRunningSpecFind || isRunningModelConfigure ? (
+                          <Loader2Icon className="animate-spin" />
+                        ) : (
+                          <SparklesIcon />
+                        )}
+                        Get spec sheet{selectedSearchableFixtures.length === 1 ? "" : "s"}
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      onClick={toggleDetails}
+                      aria-label={isDetailOpen ? "Close details" : "Open details"}
+                    >
+                      {isDetailOpen ? <PanelRightCloseIcon /> : <PanelRightOpenIcon />}
+                    </Button>
+                  </div>
+                </CardAction>
+              </CardHeader>
+              <CardContent className="h-fit overflow-hidden rounded-md border p-0">
+              <FixtureSeedsTable
                 fixtures={fixtures}
                 hasUploads={hasUploads}
                 completedWithoutFixtures={completedWithoutFixtures}
+                extractionWarnings={extractionWarnings}
                 isLoadingHistory={isLoadingHistory}
                 isExtracting={isPipelineRunning}
                 extractionError={selectedRun?.error ?? null}
@@ -801,39 +1314,67 @@ export function FixtureIntakeWorkbench() {
                     : undefined
                 }
                 selectedFixtureId={selectedFixture?.fixtureId ?? null}
+                selectedFixtureIds={selectedFixtureIds}
+                onToggleFixtureSelection={toggleFixtureSelection}
+                onToggleSelectAllSearchable={toggleSelectAllSearchable}
+                searchableCount={searchableFixtures.length}
                 onSelect={setSelectedFixtureId}
-                rerunningFixtureId={rerunningFixtureId}
-                isSearchRunning={isCreatingTasks || rerunningFixtureId !== null}
-                onRerunSearch={(fixtureId) => void rerunFixtureSearch(fixtureId)}
+                specFindResults={specFindResults}
+                searchResults={searchResults}
+                runningSpecFindFixtureIds={runningSpecFindFixtureIds}
+                queuedSpecFindFixtureIds={specFindQueuedIds}
+                columnVisibility={fixtureSeedColumnVisibility}
+                onColumnVisibilityChange={setFixtureSeedColumnVisibility}
               />
-              </div>
-            </section>
+              </CardContent>
+            </Card>
 
             {isDetailOpen ? (
+              <div className="flex min-h-0 min-w-0 flex-col max-xl:pt-4 xl:pl-4 xl:overflow-hidden">
               <FixtureDetail
                 fixture={selectedFixture}
                 documentId={selectedRun?.document?.id ?? null}
+                sourceDocument={selectedRun?.document ?? null}
                 completedWithoutFixtures={completedWithoutFixtures}
+                specFindResult={
+                  selectedFixture
+                    ? (specFindResults.find((result) => result.fixtureId === selectedFixture.fixtureId) ??
+                      null)
+                    : null
+                }
                 specSearchResult={
                   selectedFixture
                     ? (searchResults.find((result) => result.fixtureId === selectedFixture.fixtureId) ??
                       null)
                     : null
                 }
+                hasSpecFindResults={specFindResults.length > 0}
                 hasSpecSearchResults={searchResults.length > 0}
-                isRerunningSearch={
+                isRerunning={
                   selectedFixture != null && rerunningFixtureId === selectedFixture.fixtureId
                 }
-                canRerunSearch={
+                rerunningAgent={rerunningAgent}
+                canRequestSpecFind={selectedCanRequestSpecFind}
+                isSpecFindQueued={selectedIsSpecFindQueued}
+                isSpecFindRunning={selectedIsSpecFindRunning}
+                canRerunModelConfigure={
                   selectedFixture != null &&
-                  isFixtureSearchable(selectedFixture) &&
-                  !isCreatingTasks &&
-                  rerunningFixtureId === null
+                  specFindResults.some(
+                    (result) =>
+                      result.fixtureId === selectedFixture.fixtureId &&
+                      isSpecFindReadyForModelConfigure(result)
+                  ) &&
+                  !isAgentBusy
                 }
-                onRerunSearch={() => {
+                onRerunSpecFind={() => {
                   if (!selectedFixture) return;
-                  void rerunFixtureSearch(selectedFixture.fixtureId);
+                  void requestFixtureSpecFind(selectedFixture.fixtureId);
                 }}
+                onRerunModelConfigure={() => {
+                  if (!selectedFixture) return;
+                  void rerunFixtureModelConfigure(selectedFixture.fixtureId);
+                }}
+                onFixtureUpdated={handleFixtureUpdated}
                 orderCodeSelections={
                   selectedFixture
                     ? (orderCodeSelections[selectedFixture.fixtureId] ?? {})
@@ -844,6 +1385,7 @@ export function FixtureIntakeWorkbench() {
                   handleOrderCodeSelectionChange(selectedFixture.fixtureId, segment, value);
                 }}
               />
+              </div>
             ) : null}
           </div>
         </>
@@ -863,167 +1405,55 @@ function mergeSearchResults(
   return [...byId.values()];
 }
 
-function FixtureTable({
-  fixtures,
-  hasUploads,
-  completedWithoutFixtures,
-  isLoadingHistory,
-  isExtracting,
-  extractionError,
-  needsExtraction,
-  onExtract,
-  selectedFixtureId,
-  onSelect,
-  onRerunSearch,
-  rerunningFixtureId,
-  isSearchRunning,
-}: {
-  fixtures: FixtureSeed[];
-  hasUploads: boolean;
-  completedWithoutFixtures: boolean;
-  isLoadingHistory: boolean;
-  isExtracting: boolean;
-  extractionError: string | null;
-  needsExtraction: boolean;
-  onExtract?: () => void;
-  selectedFixtureId: string | null;
-  onSelect: (fixtureId: string) => void;
-  onRerunSearch: (fixtureId: string) => void;
-  rerunningFixtureId: string | null;
-  isSearchRunning: boolean;
-}) {
-  if (fixtures.length === 0) {
-    return (
-      <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 px-4 py-10 text-center text-sm text-muted-foreground">
-        {isLoadingHistory ? (
-          <div className="flex items-center gap-2">
-            <Loader2Icon className="size-4 animate-spin" />
-            Loading previous intake results...
-          </div>
-        ) : isExtracting ? (
-          <div className="flex items-center gap-2">
-            <Loader2Icon className="size-4 animate-spin" />
-            Extraction is running. Results will appear here when fixture rows are found.
-          </div>
-        ) : extractionError ? (
-          <ErrorState
-            variant="inline"
-            title="Extraction failed"
-            description={extractionError}
-            actions={
-              onExtract
-                ? [{ label: "Retry extraction", onClick: onExtract, variant: "default" }]
-                : []
-            }
-            className="max-w-md text-center [&_h2]:text-center [&_p]:text-center [&>svg]:mx-auto [&_div]:justify-center"
-          />
-        ) : needsExtraction ? (
-          <div className="max-w-md space-y-3">
-            <p className="font-medium text-foreground">Extraction has not run for this upload.</p>
-            <p>Run extraction to populate fixture rows from the schedule.</p>
-            {onExtract ? (
-              <Button size="sm" variant="outline" onClick={onExtract}>
-                Run extraction
-              </Button>
-            ) : null}
-          </div>
-        ) : completedWithoutFixtures ? (
-          <div className="max-w-md">
-            <p className="font-medium text-foreground">No fixture schedule rows found.</p>
-            <p className="mt-2">
-              The upload completed, but intake could not identify a structured fixture schedule table.
-              Try a schedule page or spreadsheet with Type/Tag, Manufacturer, Model, and Qty columns.
-            </p>
-          </div>
-        ) : hasUploads ? (
-          "No fixture rows for this upload yet."
-        ) : (
-          "Upload a PDF or Excel fixture schedule to populate this table."
-        )}
-      </div>
-    );
+function mergeSpecFindResults(
+  existing: SpecFindResult[],
+  incoming: SpecFindResult[]
+): SpecFindResult[] {
+  const byId = new Map(existing.map((result) => [result.fixtureId, result]));
+  for (const result of incoming) {
+    byId.set(result.fixtureId, result);
   }
-
-  const showQuantityColumn = fixtures.some((fixture) => fixture.quantity != null);
-
-  return (
-    <Table className="border-separate border-spacing-0">
-      <TableHeader className="sticky top-0 z-10 bg-background [&_th]:border-b [&_th]:border-border [&_th]:bg-background">
-        <TableRow className="border-0 hover:bg-transparent">
-          <TableHead className="w-[90px]">Tag</TableHead>
-          <TableHead>Manufacturer</TableHead>
-          <TableHead>Model</TableHead>
-          {showQuantityColumn ? <TableHead className="w-[90px]">Qty</TableHead> : null}
-          <TableHead className="w-[140px]">Status</TableHead>
-          <TableHead className="w-[110px]">Overall</TableHead>
-          <TableHead className="w-[120px]" />
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {fixtures.map((fixture) => (
-          <TableRow
-            key={fixture.fixtureId}
-            data-state={fixture.fixtureId === selectedFixtureId ? "selected" : undefined}
-            className="cursor-pointer"
-            onClick={() => onSelect(fixture.fixtureId)}
-          >
-            <TableCell className="font-medium">{fixture.tag || "-"}</TableCell>
-            <TableCell className="max-w-[220px] truncate">{fixture.manufacturerRaw || "-"}</TableCell>
-            <TableCell className="max-w-[340px] truncate font-mono text-xs">
-              {fixture.modelNumberRaw || "-"}
-            </TableCell>
-            {showQuantityColumn ? <TableCell>{fixture.quantity ?? "-"}</TableCell> : null}
-            <TableCell>
-              <StatusBadge status={fixture.status} />
-            </TableCell>
-            <TableCell>{Math.round(fixture.confidence.overall * 100)}%</TableCell>
-            <TableCell onClick={(event) => event.stopPropagation()}>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={
-                  !isFixtureSearchable(fixture) ||
-                  isSearchRunning ||
-                  rerunningFixtureId === fixture.fixtureId ||
-                  (rerunningFixtureId !== null && rerunningFixtureId !== fixture.fixtureId)
-                }
-                onClick={() => onRerunSearch(fixture.fixtureId)}
-              >
-                {rerunningFixtureId === fixture.fixtureId ? (
-                  <Loader2Icon className="animate-spin" />
-                ) : (
-                  <RefreshCwIcon />
-                )}
-                Rerun search
-              </Button>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
+  return [...byId.values()];
 }
 
 function FixtureDetail({
   fixture,
   documentId,
+  sourceDocument,
   completedWithoutFixtures,
+  specFindResult,
   specSearchResult,
+  hasSpecFindResults,
   hasSpecSearchResults,
-  isRerunningSearch,
-  canRerunSearch,
-  onRerunSearch,
+  isRerunning,
+  rerunningAgent,
+  canRequestSpecFind,
+  isSpecFindQueued,
+  isSpecFindRunning,
+  canRerunModelConfigure,
+  onRerunSpecFind,
+  onRerunModelConfigure,
+  onFixtureUpdated,
   orderCodeSelections,
   onOrderCodeSelectionChange,
 }: {
   fixture: FixtureSeed | null;
   documentId: string | null;
+  sourceDocument: IntakeDocument | null;
   completedWithoutFixtures: boolean;
+  specFindResult: SpecFindResult | null;
   specSearchResult: ResolvedFixture | null;
+  hasSpecFindResults: boolean;
   hasSpecSearchResults: boolean;
-  isRerunningSearch: boolean;
-  canRerunSearch: boolean;
-  onRerunSearch: () => void;
+  isRerunning: boolean;
+  rerunningAgent: "spec-find" | "model-configure" | null;
+  canRequestSpecFind: boolean;
+  isSpecFindQueued: boolean;
+  isSpecFindRunning: boolean;
+  canRerunModelConfigure: boolean;
+  onRerunSpecFind: () => void;
+  onRerunModelConfigure: () => void;
+  onFixtureUpdated: (fixture: FixtureSeed) => void;
   orderCodeSelections: Record<string, string>;
   onOrderCodeSelectionChange: (segment: string, value: string | null) => void;
 }) {
@@ -1038,75 +1468,80 @@ function FixtureDetail({
 
   if (!fixture) {
     return (
-      <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border bg-background">
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-8 text-sm text-muted-foreground">
+      <Card className="flex min-h-0 min-w-0 flex-col gap-0 overflow-hidden rounded-none bg-transparent py-0 shadow-none ring-0">
+        <CardContent className="min-h-0 flex-1 overflow-y-auto px-0 py-8 text-sm text-muted-foreground">
           {completedWithoutFixtures
             ? "No extracted fixture evidence is available for this upload."
             : "Select a fixture to inspect source evidence."}
-        </div>
-      </section>
+        </CardContent>
+      </Card>
     );
   }
 
   return (
-    <section className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border bg-background">
-      <DetailPanelHeader>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <FileSearchIcon className="size-4 shrink-0" />
-            <h3 className="text-sm font-semibold leading-none">{fixture.tag || "Untitled fixture"}</h3>
-            <StatusBadge status={fixture.status} />
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!canRerunSearch}
-            onClick={onRerunSearch}
-          >
-            {isRerunningSearch ? (
-              <Loader2Icon className="animate-spin" />
-            ) : (
-              <RefreshCwIcon />
-            )}
-            Rerun search
-          </Button>
+    <Card className="flex min-h-0 min-w-0 flex-col gap-0 overflow-hidden rounded-none bg-transparent py-0 shadow-none ring-0">
+      <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0 px-0 py-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <CardTitle className="text-lg font-semibold leading-none">{fixture.tag || "Untitled fixture"}</CardTitle>
         </div>
-      </DetailPanelHeader>
+        <CardAction>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canRequestSpecFind}
+              onClick={onRerunSpecFind}
+            >
+              {isSpecFindRunning ? (
+                <Loader2Icon className="animate-spin" />
+              ) : (
+                <SparklesIcon />
+              )}
+              {isSpecFindQueued ? "Queued" : "Get spec sheet"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canRerunModelConfigure}
+              onClick={onRerunModelConfigure}
+            >
+              {isRerunning && rerunningAgent === "model-configure" ? (
+                <Loader2Icon className="animate-spin" />
+              ) : (
+                <SparklesIcon />
+              )}
+              Order code
+            </Button>
+          </div>
+        </CardAction>
+      </CardHeader>
 
-      <Tabs defaultValue="basic-info" className="flex min-h-0 flex-1 flex-col">
-        <div className="shrink-0 px-3 py-2">
-          <TabsList className="grid h-8 w-full grid-cols-3">
-            <TabsTrigger value="basic-info" className="text-xs">
-              Basic info
-            </TabsTrigger>
-            <TabsTrigger value="pdf-extract" className="text-xs">
-              PDF extract
-            </TabsTrigger>
-            <TabsTrigger value="web-search" className="text-xs">
-              Web search
-            </TabsTrigger>
+      <Tabs defaultValue="pdf-extract" className="flex min-h-0 flex-1 flex-col">
+        <div className="shrink-0 pt-3">
+          <TabsList className="grid w-full grid-cols-3">
+            <TabsTrigger value="pdf-extract">PDF extract</TabsTrigger>
+            <TabsTrigger value="web-search">Web search</TabsTrigger>
+            <TabsTrigger value="files">Files</TabsTrigger>
           </TabsList>
         </div>
-
-        <TabsContent
-          value="basic-info"
-          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3 data-[inactive]:hidden"
-        >
-          <dl className="grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-1">
-            <Field label="Tag" value={fixture.tag} />
-            <Field label="Manufacturer" value={fixture.manufacturerRaw} />
-            <Field label="Model" value={fixture.modelNumberRaw} mono />
-            <Field label="Description" value={fixture.description} wide />
-            <Field label="Quantity" value={fixture.quantity?.toString() ?? null} />
-            <Field label="Confidence" value={`${Math.round(fixture.confidence.overall * 100)}% overall`} />
-            <Field label="Status" value={fixture.status.replace(/_/g, " ")} />
-          </dl>
-        </TabsContent>
 
         <TabsContent
           value="pdf-extract"
           className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3 data-[inactive]:hidden"
         >
+          {fixture.scheduleProductImageFileId ? (
+            <ScheduleProductImagePreview
+              fixtureId={fixture.fixtureId}
+              fileId={fixture.scheduleProductImageFileId}
+              tag={fixture.tag}
+            />
+          ) : sourceDocument?.status === "extracted" ? (
+            <p className="mb-3 text-xs text-muted-foreground">
+              No product photo was extracted from this schedule. Re-run extract to pull TYPE-column
+              images from the PDF.
+            </p>
+          ) : null}
+
           {documentId && evidencePages.length > 0 ? (
             <div className="space-y-3">
               {evidencePages.map((page) => (
@@ -1118,7 +1553,10 @@ function FixtureDetail({
                     sourceEvidence={fixture.sourceEvidence}
                   />
                   <CanonicalScheduleFields
+                    fixtureId={fixture.fixtureId}
+                    page={page}
                     fields={canonicalScheduleFieldsForFixture(fixture, page)}
+                    onSaved={onFixtureUpdated}
                   />
                   <RawExtractedFieldsCollapsible
                     itemCount={extractedFieldsForPage(fixture.sourceEvidence, page).length}
@@ -1140,7 +1578,11 @@ function FixtureDetail({
 
           {documentId && evidencePages.length === 0 && fixture.sourceEvidence.length > 0 ? (
             <div className="mt-3 space-y-2">
-              <CanonicalScheduleFields fields={canonicalScheduleFieldsForFixture(fixture)} />
+              <CanonicalScheduleFields
+                fixtureId={fixture.fixtureId}
+                fields={canonicalScheduleFieldsForFixture(fixture)}
+                onSaved={onFixtureUpdated}
+              />
               <RawExtractedFieldsCollapsible itemCount={extractedFieldsForPage(fixture.sourceEvidence).length}>
                 <ExtractedFieldsList items={extractedFieldsForPage(fixture.sourceEvidence)} />
               </RawExtractedFieldsCollapsible>
@@ -1152,29 +1594,55 @@ function FixtureDetail({
           value="web-search"
           className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3 data-[inactive]:hidden"
         >
-          {isRerunningSearch ? (
+          {isRerunning ? (
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <Loader2Icon className="size-3.5 animate-spin" />
-              Searching OEM sources… this can take up to a minute when the manufacturer site is
-              bot-protected.
+              {rerunningAgent === "model-configure"
+                ? "Determining order code from OEM ordering guide…"
+                : "Finding OEM spec sheet… this can take up to a minute when the manufacturer site is bot-protected."}
             </div>
-          ) : specSearchResult ? (
-            <SpecSearchDetail
-              result={specSearchResult}
-              scheduleAttributes={scheduleAttributesFromFixture(fixture)}
-              orderCodeSelections={orderCodeSelections}
-              onOrderCodeSelectionChange={onOrderCodeSelectionChange}
-            />
-          ) : hasSpecSearchResults ? (
-            <p className="text-xs text-muted-foreground">No spec search result for this fixture.</p>
+          ) : specFindResult ? (
+            <div className="space-y-4">
+              <SpecFindDetail result={specFindResult} />
+              {specSearchResult ? (
+                <SpecSearchDetail
+                  result={specSearchResult}
+                  scheduleAttributes={scheduleAttributesFromFixture(fixture)}
+                  orderCodeSelections={orderCodeSelections}
+                  onOrderCodeSelectionChange={onOrderCodeSelectionChange}
+                />
+              ) : isSpecFindReadyForModelConfigure(specFindResult) ? (
+                <p className="text-xs text-muted-foreground">
+                  Spec sheet located. Run Determine order codes to build the OEM catalog number.
+                </p>
+              ) : null}
+            </div>
+          ) : hasSpecFindResults ? (
+            <p className="text-xs text-muted-foreground">No spec find result for this fixture.</p>
           ) : (
             <p className="text-xs text-muted-foreground">
-              Run spec search to find the OEM spec sheet for this fixture.
+              Run Find spec sheets to locate the OEM spec PDF for this fixture.
             </p>
           )}
+          {hasSpecSearchResults && !specSearchResult && specFindResult ? (
+            <p className="mt-3 text-xs text-muted-foreground">
+              Order code has not been determined for this fixture yet.
+            </p>
+          ) : null}
+        </TabsContent>
+
+        <TabsContent
+          value="files"
+          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3 data-[inactive]:hidden"
+        >
+          <FixtureFilesTab
+            fixtureId={fixture.fixtureId}
+            sourceDocument={sourceDocument}
+            specFindResult={specFindResult}
+          />
         </TabsContent>
       </Tabs>
-    </section>
+    </Card>
   );
 }
 
@@ -1278,11 +1746,25 @@ function regionHighlightsForPage(
   return tagHighlight ? [tagHighlight] : [];
 }
 
+function evidenceValuesForHighlightFetch(
+  evidence: FixtureSeed["sourceEvidence"],
+  page: number
+): string[] {
+  const values = new Set<string>();
+  for (const item of evidence) {
+    if (item.page !== page) continue;
+    if (item.fieldName === "tag") continue;
+    const value = item.value?.trim();
+    if (value && value.length >= 2) values.add(value);
+  }
+  return [...values];
+}
+
 function ExtractedFieldsList({ items }: { items: FixtureSeed["sourceEvidence"] }) {
   if (items.length === 0) return null;
 
   return (
-    <ul className="space-y-1.5 rounded-md border bg-muted/15 p-2">
+    <ul className="space-y-1.5 rounded-md border p-2">
       {items.map((item) => (
         <li key={`${item.fieldName}-${item.value}`} className="text-xs">
           <span className="font-medium text-foreground">{extractedFieldLabel(item.fieldName)}</span>
@@ -1291,6 +1773,66 @@ function ExtractedFieldsList({ items }: { items: FixtureSeed["sourceEvidence"] }
         </li>
       ))}
     </ul>
+  );
+}
+
+function ScheduleProductImagePreview({
+  fixtureId,
+  fileId,
+  tag,
+}: {
+  fixtureId: string;
+  fileId: string;
+  tag: string | null;
+}) {
+  const src = `/api/fixture-intake/fixtures/${encodeFixtureIdForUrl(fixtureId)}/files/${fileId}`;
+  const [enlargedOpen, setEnlargedOpen] = React.useState(false);
+  const [loadFailed, setLoadFailed] = React.useState(false);
+
+  if (loadFailed) {
+    return (
+      <p className="mb-3 text-xs text-muted-foreground">
+        Schedule product image could not be loaded. Re-run extract to refresh images.
+      </p>
+    );
+  }
+
+  return (
+    <>
+      <figure className="mb-3 overflow-hidden rounded-md border">
+        <figcaption className="border-b bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+          Product image from schedule{tag ? ` · ${tag}` : ""}
+        </figcaption>
+        <button
+          type="button"
+          onClick={() => setEnlargedOpen(true)}
+          className="relative block w-full max-w-[220px] cursor-zoom-in p-3 text-left transition-colors hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label="Enlarge schedule product image"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={src}
+            alt={tag ? `Product photo for ${tag}` : "Product photo from schedule"}
+            className="mx-auto max-h-40 w-auto object-contain"
+            onError={() => setLoadFailed(true)}
+          />
+        </button>
+      </figure>
+
+      <Dialog open={enlargedOpen} onOpenChange={setEnlargedOpen}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Schedule product image{tag ? ` · ${tag}` : ""}</DialogTitle>
+          </DialogHeader>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={src}
+            alt={tag ? `Product photo for ${tag}` : "Product photo from schedule"}
+            className="mx-auto max-h-[70vh] w-auto object-contain"
+          />
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -1309,30 +1851,43 @@ function PageEvidencePreview({
     () => regionHighlightsForPage(sourceEvidence, page),
     [sourceEvidence, page]
   );
+  const evidenceValues = React.useMemo(
+    () => evidenceValuesForHighlightFetch(sourceEvidence, page),
+    [sourceEvidence, page]
+  );
   const [highlights, setHighlights] = React.useState(storedHighlights);
   const [enlargedOpen, setEnlargedOpen] = React.useState(false);
   const previewSrc = `/api/fixture-intake/documents/${documentId}/pages/${page}/preview`;
   const enlargedSrc = `${previewSrc}?size=large`;
 
   React.useEffect(() => {
-    setHighlights(storedHighlights);
-    if (storedHighlights.length > 0 || !tag) return;
+    if (!tag) {
+      setHighlights([]);
+      return;
+    }
 
+    const tagValue = tag;
     let cancelled = false;
     async function loadRegionHighlight() {
       try {
-        const params = new URLSearchParams({ tag });
+        const params = new URLSearchParams({ tag: tagValue });
+        for (const value of evidenceValues) {
+          params.append("value", value);
+        }
         const response = await fetch(
           `/api/fixture-intake/documents/${documentId}/pages/${page}/highlights?${params.toString()}`,
           { cache: "no-store" }
         );
-        if (!response.ok || cancelled) return;
+        if (!response.ok || cancelled) {
+          if (!cancelled) setHighlights(storedHighlights);
+          return;
+        }
         const payload = (await response.json()) as { highlights?: EvidenceHighlight[] };
-        if (!cancelled && payload.highlights?.length) {
-          setHighlights(payload.highlights);
+        if (!cancelled) {
+          setHighlights(payload.highlights?.length ? payload.highlights : storedHighlights);
         }
       } catch {
-        if (!cancelled) setHighlights([]);
+        if (!cancelled) setHighlights(storedHighlights);
       }
     }
 
@@ -1340,11 +1895,11 @@ function PageEvidencePreview({
     return () => {
       cancelled = true;
     };
-  }, [documentId, page, tag, storedHighlights]);
+  }, [documentId, page, tag, storedHighlights, evidenceValues]);
 
   return (
     <>
-      <figure className="overflow-hidden rounded-md border bg-muted/20">
+      <figure className="overflow-hidden rounded-md border">
         <button
           type="button"
           onClick={() => setEnlargedOpen(true)}
@@ -1358,23 +1913,17 @@ function PageEvidencePreview({
             loading="lazy"
           />
         </button>
-        <figcaption className="border-t px-2 py-1 text-xs text-muted-foreground">
-          Page {page}
-          {highlights.length > 0 ? " · highlighted source region" : null}
-          {" · "}
-          <span className="text-foreground/70">Click to enlarge</span>
-        </figcaption>
       </figure>
 
       <Dialog open={enlargedOpen} onOpenChange={setEnlargedOpen}>
-        <DialogContent className="max-w-[min(96vw,1200px)] gap-3 p-3">
+        <DialogContent className="w-[min(96vw,1200px)] max-w-none sm:max-w-none gap-3 p-3">
           <DialogHeader className="pr-8">
             <DialogTitle>
               Page {page}
               {highlights.length > 0 ? " · highlighted source region" : null}
             </DialogTitle>
           </DialogHeader>
-          <div className="h-[min(75vh,900px)] overflow-hidden rounded-md border bg-muted/20">
+          <div className="h-[min(75vh,900px)] overflow-hidden rounded-md border">
             <ZoomPanImageViewport
               src={enlargedSrc}
               alt={`Source document page ${page} enlarged`}
@@ -1426,14 +1975,6 @@ function EvidencePageImage({
   );
 }
 
-function DetailPanelHeader({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="flex min-h-11 items-center border-b px-3 py-2">
-      <div className="min-w-0 flex-1">{children}</div>
-    </div>
-  );
-}
-
 function SpecSearchTracePanel({ result }: { result: ResolvedFixture }) {
   const [expanded, setExpanded] = React.useState(false);
   const summary = React.useMemo(() => summarizeSpecSearchTrace(result), [result]);
@@ -1443,12 +1984,12 @@ function SpecSearchTracePanel({ result }: { result: ResolvedFixture }) {
   }
 
   return (
-    <div className="mt-3 rounded-md border border-amber-500/25 bg-amber-50/40 p-2 dark:bg-amber-950/15">
+    <Alert className="mt-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
-          <p className="text-xs font-medium text-foreground">Search trace</p>
-          <p className="text-[11px] leading-relaxed text-muted-foreground">{summary.failureHeadline}</p>
-          <p className="text-[11px] text-muted-foreground">
+          <AlertTitle>Search trace</AlertTitle>
+          <AlertDescription>{summary.failureHeadline}</AlertDescription>
+          <AlertDescription>
             {summary.attemptCount} stage{summary.attemptCount === 1 ? "" : "s"}
             {summary.rejectedCount > 0
               ? ` · ${summary.rejectedCount} URL${summary.rejectedCount === 1 ? "" : "s"} rejected`
@@ -1456,13 +1997,12 @@ function SpecSearchTracePanel({ result }: { result: ResolvedFixture }) {
             {summary.openAiStages.length > 0
               ? ` · OpenAI: ${summary.openAiStages.map(formatSearchAttemptSource).join(", ")}`
               : ""}
-          </p>
+          </AlertDescription>
         </div>
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="h-7 shrink-0 px-2 text-xs"
           onClick={() => setExpanded((value) => !value)}
         >
           {expanded ? "Hide details" : "Show details"}
@@ -1470,11 +2010,11 @@ function SpecSearchTracePanel({ result }: { result: ResolvedFixture }) {
       </div>
 
       {expanded ? (
-        <div className="mt-2 space-y-3 border-t border-amber-500/15 pt-2">
+        <div className="mt-2 space-y-3 border-t pt-2">
           {summary.topCandidateUrls.length > 0 ? (
             <div>
-              <p className="mb-1 text-[11px] font-medium text-foreground">Top URLs discovered</p>
-              <ul className="max-h-32 space-y-0.5 overflow-y-auto font-mono text-[10px] text-muted-foreground">
+              <p className="mb-1 text-xs font-medium text-foreground">Top URLs discovered</p>
+              <ul className="max-h-32 space-y-0.5 overflow-y-auto text-xs text-muted-foreground">
                 {summary.topCandidateUrls.map((url) => (
                   <li key={url} className="break-all">
                     {url}
@@ -1485,10 +2025,10 @@ function SpecSearchTracePanel({ result }: { result: ResolvedFixture }) {
           ) : null}
 
           <div>
-            <p className="mb-1 text-[11px] font-medium text-foreground">Stages</p>
-            <ul className="space-y-2 text-[11px]">
+            <p className="mb-1 text-xs font-medium text-foreground">Stages</p>
+            <ul className="space-y-2 text-xs">
               {result.searchAttempts.map((attempt, index) => (
-                <li key={`${attempt.source}-${index}`} className="rounded border bg-background/60 px-2 py-1.5">
+                <li key={`${attempt.source}-${index}`} className="rounded-md border px-2 py-1.5">
                   <p className="font-medium text-foreground">
                     {formatSearchAttemptSource(attempt.source)}
                     {attempt.success ? "" : " (no verified PDF)"}
@@ -1497,7 +2037,7 @@ function SpecSearchTracePanel({ result }: { result: ResolvedFixture }) {
                     <p className="mt-0.5 text-muted-foreground">{attempt.notes}</p>
                   ) : null}
                   {searchAttemptResultUrls(attempt).length > 0 ? (
-                    <ul className="mt-1 space-y-0.5 font-mono text-[10px] text-muted-foreground">
+                    <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
                       {searchAttemptResultUrls(attempt).slice(0, 5).map((url) => (
                         <li key={url} className="break-all">
                           {url}
@@ -1512,8 +2052,8 @@ function SpecSearchTracePanel({ result }: { result: ResolvedFixture }) {
 
           {result.rejectedSources.length > 0 ? (
             <div>
-              <p className="mb-1 text-[11px] font-medium text-foreground">Rejected (wrong product family)</p>
-              <ul className="space-y-0.5 font-mono text-[10px] text-muted-foreground">
+              <p className="mb-1 text-xs font-medium text-foreground">Rejected (wrong product family)</p>
+              <ul className="space-y-0.5 text-xs text-muted-foreground">
                 {result.rejectedSources.map((url) => (
                   <li key={url} className="break-all">
                     {url}
@@ -1524,7 +2064,67 @@ function SpecSearchTracePanel({ result }: { result: ResolvedFixture }) {
           ) : null}
         </div>
       ) : null}
-    </div>
+    </Alert>
+  );
+}
+
+function SpecFindDetail({ result }: { result: SpecFindResult }) {
+  const specSheetUrl =
+    result.status === "found" ? resolveSpecSheetDisplayUrl(result.specSheetUrl) : null;
+  const specSheetHref =
+    result.status === "found" ? specSheetOpenUrl(result.specSheetUrl) : null;
+
+  return (
+    <Card size="sm" className="py-3">
+      <CardHeader className="border-0 pb-0">
+        <CardTitle>Spec find</CardTitle>
+      </CardHeader>
+      <CardContent className="pt-3">
+      <dl className="grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-1">
+        <div className="min-w-0">
+          <dt className="text-xs text-muted-foreground">Status</dt>
+          <dd className="mt-1">
+            <PhaseStatusBadge status={result.status} />
+          </dd>
+        </div>
+        <Field label="Confidence" value={`${Math.round(result.confidence.score * 100)}%`} />
+        <Field label="Manufacturer" value={result.manufacturer} />
+        {specSheetHref ? (
+          <div className="min-w-0 md:col-span-2 xl:col-span-1">
+            <dt className="text-xs text-muted-foreground">OEM sources</dt>
+            <dd className="mt-1 space-y-1 break-words text-sm">
+              <div>
+                <span className="text-xs text-muted-foreground">Spec sheet · </span>
+                <a
+                  href={specSheetHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-primary underline-offset-4 hover:underline"
+                >
+                  Open spec sheet
+                </a>
+              </div>
+              {specSheetUrl ? (
+                <p className="break-all text-xs text-muted-foreground">{specSheetUrl}</p>
+              ) : null}
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+      {result.searchAttempts.length > 0 ? (
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-muted-foreground">Search trace</p>
+          <ul className="space-y-1 text-xs text-muted-foreground">
+            {result.searchAttempts.slice(0, 8).map((attempt, index) => (
+              <li key={`${attempt.query}-${index}`}>
+                {formatSearchAttemptSource(attempt.source)} · {attempt.query.slice(0, 120)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -1551,7 +2151,10 @@ function SpecSearchDetail({
     Object.keys(orderCodeSelections).length > 0
       ? assembledOrderCode
       : result.finalModelNumber || result.modelNumberRaw;
-  const specSheetUrl = resolveSpecSheetDisplayUrl(result.specSheetUrl);
+  const specSheetUrl =
+    result.status === "found" ? resolveSpecSheetDisplayUrl(result.specSheetUrl) : null;
+  const specSheetHref =
+    result.status === "found" ? specSheetOpenUrl(result.specSheetUrl) : null;
 
   return (
     <div className="space-y-3">
@@ -1570,43 +2173,28 @@ function SpecSearchDetail({
           mono
           wide
         />
-        {(specSheetUrl || result.productPageUrl) && (
+        {specSheetHref ? (
           <div className="min-w-0 md:col-span-2 xl:col-span-1">
             <dt className="text-xs text-muted-foreground">OEM sources</dt>
             <dd className="mt-1 space-y-1 break-words text-sm">
-              {specSheetUrl ? (
-                <div>
-                  <span className="text-xs text-muted-foreground">Spec sheet · </span>
-                  <a
-                    href={specSheetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline-offset-4 hover:underline"
-                  >
-                    Open spec sheet
-                  </a>
-                </div>
-              ) : null}
-              {result.productPageUrl ? (
-                <div>
-                  <span className="text-xs text-muted-foreground">Product page · </span>
-                  <a
-                    href={result.productPageUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-primary underline-offset-4 hover:underline"
-                  >
-                    Open product page
-                  </a>
-                </div>
-              ) : null}
+              <div>
+                <span className="text-xs text-muted-foreground">Spec sheet · </span>
+                <a
+                  href={specSheetHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-primary underline-offset-4 hover:underline"
+                >
+                  Open spec sheet
+                </a>
+              </div>
             </dd>
           </div>
-        )}
+        ) : null}
       </dl>
 
       {scheduleAttributes.length > 0 ? (
-        <div className="mt-3 rounded-md border bg-muted/15 p-2">
+        <div className="mt-3 rounded-md border p-2">
           <p className="mb-2 text-xs font-medium text-foreground">Schedule evidence used</p>
           <ul className="space-y-1 text-xs text-foreground/85">
             {scheduleAttributes.map((line) => (
@@ -1617,13 +2205,13 @@ function SpecSearchDetail({
       ) : null}
 
       {result.specSheetSegments.length > 0 || result.evidence.length > 0 ? (
-        <div className="mt-3 rounded-md border bg-muted/15 p-2">
+        <div className="mt-3 rounded-md border p-2">
           <p className="mb-2 text-xs font-medium text-foreground">Spec sheet evidence</p>
-          {result.specSheetUrl ? (
-            <p className="mb-2 text-[11px] text-muted-foreground">
+          {specSheetHref ? (
+            <p className="mb-2 text-xs text-muted-foreground">
               From{" "}
               <a
-                href={result.specSheetUrl}
+                href={specSheetHref}
                 target="_blank"
                 rel="noreferrer"
                 className="text-primary underline-offset-4 hover:underline"
@@ -1641,9 +2229,9 @@ function SpecSearchDetail({
                     <SpecSegmentStatusBadge status={segment.status} />
                   </div>
                   {segment.token ? (
-                    <p className="font-mono text-[11px] text-foreground/90">{segment.token}</p>
+                    <p className="text-xs text-foreground/90">{segment.token}</p>
                   ) : null}
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">{segment.reason}</p>
+                  <p className="text-xs leading-relaxed text-muted-foreground">{segment.reason}</p>
                 </li>
               ))}
             </ul>
@@ -1662,7 +2250,7 @@ function SpecSearchDetail({
                     <span className="font-mono font-normal">{item.value}</span>
                   </p>
                   {item.evidenceText ? (
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    <p className="text-xs leading-relaxed text-muted-foreground">
                       {item.evidenceText}
                     </p>
                   ) : null}
@@ -1712,20 +2300,16 @@ function SpecSegmentStatusBadge({ status }: { status: ResolvedFixture["specSheet
           ? "Conflict"
           : "Unresolved";
 
-  const className =
+  const variant =
     status === "confirmed"
-      ? "border-emerald-500/30 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/30"
+      ? "default"
       : status === "inferred_from_valid_option"
-        ? "border-sky-500/30 bg-sky-50 text-sky-900 dark:bg-sky-950/30"
+        ? "secondary"
         : status === "conflict"
-          ? "border-destructive/30 bg-destructive/10 text-destructive"
-          : "border-amber-500/30 bg-amber-50 text-amber-900 dark:bg-amber-950/30";
+          ? "destructive"
+          : "outline";
 
-  return (
-    <Badge variant="outline" className={cn("text-[10px] font-normal", className)}>
-      {label}
-    </Badge>
-  );
+  return <Badge variant={variant}>{label}</Badge>;
 }
 
 function scheduleAttributesFromFixture(fixture: FixtureSeed): string[] {
@@ -1797,20 +2381,23 @@ function SearchStatusBadge({ status }: { status: ResolvedFixture["status"] }) {
   return <Badge variant={variant}>{label}</Badge>;
 }
 
-function StatusBadge({ status }: { status: string }) {
+function PhaseStatusBadge({ status }: { status: string }) {
   const variant =
-    status === "ready_for_search" || status === "approved_for_search" || status === "complete"
+    status === "found" ||
+    status === "resolved" ||
+    status === "ready_for_search" ||
+    status === "approved_for_search"
       ? "default"
-      : status === "failed" || status === "conflicting_data"
-        ? "destructive"
-        : "outline";
-  const busy = status === "uploading" || status === "extracting";
-  return (
-    <Badge variant={variant} className="gap-1">
-      {busy ? <Loader2Icon className="size-3 animate-spin" /> : null}
-      {statusLabels[status] ?? status.replaceAll("_", " ")}
-    </Badge>
-  );
+      : status === "partial" || status === "resolved_partial"
+        ? "secondary"
+        : status === "not_found" || status === "conflicting_data" || status === "error"
+          ? "destructive"
+          : "outline";
+  const label =
+    status === "pending"
+      ? "Pending"
+      : status.replaceAll("_", " ");
+  return <Badge variant={variant}>{label}</Badge>;
 }
 
 async function readErrorMessage(response: Response): Promise<string> {
@@ -1821,17 +2408,17 @@ async function readErrorMessage(response: Response): Promise<string> {
   return `Request failed (${response.status}).`;
 }
 
-async function consumeSpecSearchStream(
+async function consumeAgentStream(
   body: ReadableStream<Uint8Array>,
   onProgress: (event: {
     step: string;
     completedPhases: string[];
     leanSpecSearch: FixtureScheduleLeanSpecSearchProgress;
+    result?: SpecFindResult;
   }) => void
 ): Promise<{
-  tasks: SearchTask[];
-  results: ResolvedFixture[];
-  search: { summary: { resolved: number; notFound: number; needsReview: number } };
+  results: unknown[];
+  search: unknown;
   finalProgress: FixtureScheduleLeanSpecSearchProgress;
 }> {
   const reader = body.getReader();
@@ -1859,13 +2446,13 @@ async function consumeSpecSearchStream(
         step?: string;
         completedPhases?: string[];
         leanSpecSearch?: FixtureScheduleLeanSpecSearchProgress;
-        tasks?: SearchTask[];
-        results?: ResolvedFixture[];
-        search?: { summary: { resolved: number; notFound: number; needsReview: number } };
+        results?: unknown[];
+        search?: unknown;
+        result?: SpecFindResult;
       };
 
       if (event.type === "error") {
-        throw new Error(event.message ?? "Spec search failed.");
+        throw new Error(event.message ?? "Agent run failed.");
       }
 
       if (
@@ -1879,12 +2466,12 @@ async function consumeSpecSearchStream(
           step: event.step,
           completedPhases: event.completedPhases,
           leanSpecSearch: event.leanSpecSearch,
+          ...(event.result ? { result: event.result } : {}),
         });
       }
 
-      if (event.type === "complete" && event.tasks && event.results && event.search) {
+      if (event.type === "complete" && event.results && event.search) {
         return {
-          tasks: event.tasks,
           results: event.results,
           search: event.search,
           finalProgress,
@@ -1893,7 +2480,7 @@ async function consumeSpecSearchStream(
     }
   }
 
-  throw new Error("Spec search ended before completion.");
+  throw new Error("Agent run ended before completion.");
 }
 
 async function readJson<T>(response: Response): Promise<T> {

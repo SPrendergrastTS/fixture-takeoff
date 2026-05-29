@@ -191,3 +191,56 @@ model FixtureScheduleLine {
   @@unique([fixtureScheduleId, tag])
   @@index([fixtureScheduleId])
 }
+
+/// Fixture intake upload (PDF/Excel schedule) for the /intake workbench.
+model FixtureIntakeDocument {
+  id                     String   @id
+  filename               String
+  projectName            String?
+  contentType            String?
+  /// Single path segment under storage/fixture-intake/uploads/
+  storedPath             String
+  documentType           String   @default("unknown")
+  status                 String   @default("uploaded")
+  classificationReason   String?
+  extractionWarningsJson String   @default("[]")
+  updatedAt              DateTime @updatedAt
+  createdAt              DateTime @default(now())
+
+  fixtures FixtureIntakeSeed[]
+
+  @@index([updatedAt])
+}
+
+/// Extracted fixture seed row from an intake document.
+model FixtureIntakeSeed {
+  fixtureId  String                @id
+  documentId String
+  document   FixtureIntakeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  seedJson   String
+  updatedAt  DateTime              @updatedAt
+  createdAt  DateTime              @default(now())
+
+  specFindResult       FixtureIntakeSpecFindResult?
+  modelConfigureResult FixtureIntakeModelConfigureResult?
+
+  @@index([documentId])
+}
+
+/// Agent 2 output — OEM spec sheet discovery per fixture.
+model FixtureIntakeSpecFindResult {
+  fixtureId  String            @id
+  fixture    FixtureIntakeSeed @relation(fields: [fixtureId], references: [fixtureId], onDelete: Cascade)
+  resultJson String
+  updatedAt  DateTime          @updatedAt
+  createdAt  DateTime          @default(now())
+}
+
+/// Agent 3 output — order code resolution per fixture.
+model FixtureIntakeModelConfigureResult {
+  fixtureId  String            @id
+  fixture    FixtureIntakeSeed @relation(fields: [fixtureId], references: [fixtureId], onDelete: Cascade)
+  resultJson String
+  updatedAt  DateTime          @updatedAt
+  createdAt  DateTime          @default(now())
+}

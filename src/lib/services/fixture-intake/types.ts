@@ -121,6 +121,8 @@ export type FixtureCandidate = {
   confidence: number;
   status: FixtureCandidateStatus;
   searchHints: string[];
+  /** Runtime-only PNG extracted from schedule PDF TYPE column (persisted on extract). */
+  scheduleProductImagePng?: Buffer;
 };
 
 export type FixtureHandoffPackage = {

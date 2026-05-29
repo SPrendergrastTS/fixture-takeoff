@@ -239,7 +239,7 @@ export function ManufacturerEnrichmentProgressPanel({
       }
       trailing={
         <div className="flex shrink-0 items-center gap-2">
-          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">
             {completed}/{progress.total}
           </span>
           {onStop ? (
@@ -265,7 +265,7 @@ export function ManufacturerEnrichmentProgressPanel({
       progress={overall}
       footer={
         summaryParts.length > 0 ? (
-          <p className="text-[11px] text-muted-foreground">{summaryParts.join(" · ")}</p>
+          <p className="text-xs text-muted-foreground">{summaryParts.join(" · ")}</p>
         ) : null
       }
       detailSteps={detailSteps}

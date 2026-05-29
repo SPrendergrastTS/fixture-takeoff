@@ -14,6 +14,7 @@ import type { OrderingGuide } from "@/lib/services/spec-searcher/types";
 import {
   formatUnresolvedPlaceholder,
   type SpecSearchInput,
+  type UnresolvedPlaceholder,
 } from "@/lib/services/spec-searcher/types";
 
 export type SegmentValidationStatus =
@@ -33,7 +34,7 @@ export type SegmentValidation = {
 export type ModelValidationResult = {
   segments: SegmentValidation[];
   finalTokens: string[];
-  unresolvedPlaceholders: Array<{ segment: string; reason: string }>;
+  unresolvedPlaceholders: UnresolvedPlaceholder[];
 };
 
 export function validateModelAgainstOrderingGuide(input: {
@@ -45,7 +46,7 @@ export function validateModelAgainstOrderingGuide(input: {
   const tokens = scheduleModelConfigTokens(scheduleModel);
   const segments: SegmentValidation[] = [];
   const finalTokens: string[] = [];
-  const unresolvedPlaceholders: Array<{ segment: string; reason: string }> = [];
+  const unresolvedPlaceholders: UnresolvedPlaceholder[] = [];
 
   if (!input.guide || input.guide.segments.length === 0) {
     return {

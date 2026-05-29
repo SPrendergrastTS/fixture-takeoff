@@ -1,6 +1,14 @@
-# Spec Searcher Agent
+# Spec Searcher Agents
 
-Deterministic backend module that takes fixture seed packages from Document Intake and resolves official manufacturer spec sheets, product pages, and evidence-locked catalog/order codes.
+Backend modules that take fixture seed packages from Document Intake and resolve official manufacturer spec sheets, product pages, and evidence-locked catalog/order codes.
+
+## Three-agent split (workbench)
+
+| Agent | Module | Output |
+|-------|--------|--------|
+| **Spec find** | `spec-finder-agent.ts` → `runSpecFinder` | `SpecFindResult` (URLs, fetched PDF, guide preview) |
+| **Model configure** | `model-config-agent.ts` → `runModelConfigurer` | `ResolvedFixture` (final order code, segment evidence) |
+| **Composite** | `searcher-agent.ts` → `runSpecSearcher` | Spec find → model configure (drawing lean pipeline) |
 
 ## Purpose
 
@@ -9,24 +17,31 @@ For each fixture seed:
 1. Resolve official manufacturer domain
 2. Plan and run web searches (provider abstraction)
 3. Fetch/rank official PDFs and product pages
-4. Parse ordering guides
-5. Validate model segments against source evidence
-6. Score confidence and emit `ResolvedFixture`
+4. Parse ordering guides (model configure only)
+5. Validate model segments against source evidence (model configure only)
+6. Score confidence and emit results
 
 ## Location
 
 `src/lib/services/spec-searcher/`
 
-## Entry point
+## Entry points
 
 ```typescript
+import { runSpecFinder } from "@/lib/services/spec-searcher/spec-finder-agent";
+import { runModelConfigurer } from "@/lib/services/spec-searcher/model-config-agent";
 import { runSpecSearcher } from "@/lib/services/spec-searcher/searcher-agent";
 
-const batch = await runSpecSearcher({
-  projectId: "proj-1",
-  fixtures: handoff.fixtures.map(/* map to SpecSearchInput */),
-  runtime: { searchProvider: myProvider },
+// Workbench agent 2
+const specFind = await runSpecFinder({ fixtures: inputs, runtime: { searchProvider } });
+
+// Workbench agent 3
+const configured = await runModelConfigurer({
+  items: seeds.map((seed, i) => ({ fixture: map(seed), specFind: specFind.found[i] })),
 });
+
+// Drawing review composite
+const batch = await runSpecSearcher({ fixtures: inputs, runtime: { searchProvider } });
 ```
 
 ## Evidence-locked model rule

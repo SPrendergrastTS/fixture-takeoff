@@ -77,7 +77,7 @@ function OemEvidencePreview({
                 aria-busy="true"
               >
                 <Loader2Icon className="size-5 animate-spin text-muted-foreground" />
-                <p className="text-[11px] text-muted-foreground">Loading OEM evidence…</p>
+                <p className="text-xs text-muted-foreground">Loading OEM evidence…</p>
               </div>
             ) : null}
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -97,7 +97,7 @@ function OemEvidencePreview({
             />
           </button>
         )}
-        <figcaption className="border-t px-2 py-1 text-[11px] text-muted-foreground">
+        <figcaption className="border-t px-2 py-1 text-xs text-muted-foreground">
           {caption}
           {!loadError ? (
             <>
@@ -122,7 +122,7 @@ function OemEvidencePreview({
       </figure>
 
       <Dialog open={enlargedOpen} onOpenChange={setEnlargedOpen}>
-        <DialogContent className="max-w-[min(96vw,1200px)] gap-3 p-3">
+        <DialogContent className="w-[min(96vw,1200px)] max-w-none sm:max-w-none gap-3 p-3">
           <DialogHeader className="pr-8">
             <DialogTitle className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span>{dialogTitle}</span>
@@ -172,7 +172,7 @@ export function OemOrderCodeBuilder({
     <div className="mt-3 space-y-3 rounded-md border border-amber-500/25 bg-amber-50/40 p-3 dark:bg-amber-950/15">
       <div>
         <p className="text-xs font-medium text-foreground">OEM model number guide</p>
-        <p className="mt-1 text-[11px] text-muted-foreground">
+        <p className="mt-1 text-xs text-muted-foreground">
           {evidence?.kind === "product_page"
             ? "No spec sheet was found — review the product page for catalog code options."
             : "Choose options from the spec sheet ordering guide to complete the catalog code."}
@@ -233,19 +233,19 @@ export function OemOrderCodeBuilder({
                 </SelectContent>
               </Select>
             ) : (
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 No options parsed from the spec sheet for this segment.
               </p>
             )}
             {segment.reason ? (
-              <p className="text-[11px] leading-relaxed text-muted-foreground">{segment.reason}</p>
+              <p className="text-xs leading-relaxed text-muted-foreground">{segment.reason}</p>
             ) : null}
           </div>
         ))}
       </div>
 
       <div className="rounded-md border bg-background/80 p-2">
-        <p className="text-[11px] font-medium text-muted-foreground">Assembled order code</p>
+        <p className="text-xs font-medium text-muted-foreground">Assembled order code</p>
         <p className="mt-1 break-words font-mono text-xs text-foreground">{assembled || "—"}</p>
       </div>
     </div>
@@ -276,7 +276,7 @@ function SegmentStatusBadge({
           : "border-amber-500/30 bg-amber-50 text-amber-900 dark:bg-amber-950/30";
 
   return (
-    <Badge variant="outline" className={cn("text-[10px] font-normal", className)}>
+    <Badge variant="outline" className={cn("text-xs font-normal", className)}>
       {label}
     </Badge>
   );

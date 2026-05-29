@@ -21,7 +21,7 @@ import { DatabaseZapIcon, RocketIcon, SettingsIcon } from "lucide-react"
 const data = {
   navMain: [
     {
-      title: "Intake MVP",
+      title: "Intake",
       url: "/intake",
       icon: <DatabaseZapIcon />,
     },
@@ -40,12 +40,9 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         <SidebarHeader>
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton
-                className="h-auto min-h-8 data-[slot=sidebar-menu-button]:p-1.5!"
-                render={<Link href="/" />}
-              >
-                <RocketIcon className="size-5!" />
-                <span className="text-xl font-medium leading-7 tracking-tight">TakeoffApp</span>
+              <SidebarMenuButton render={<Link href="/" />}>
+                <RocketIcon />
+                <span className="truncate font-medium">Takeoff</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>

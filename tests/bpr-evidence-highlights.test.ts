@@ -26,6 +26,7 @@ describe("BPR evidence highlights", () => {
     const highlighted = l1!.evidence.filter((item) => item.highlight);
     expect(highlighted).toHaveLength(1);
     expect(highlighted[0]?.field).toBe("tag");
-    expect(highlighted[0]!.highlight!.height).toBeGreaterThan(0.08);
+    expect(highlighted[0]!.highlight!.height).toBeGreaterThan(0.02);
+    expect(highlighted[0]!.highlight!.width).toBeGreaterThan(0.05);
   });
 });

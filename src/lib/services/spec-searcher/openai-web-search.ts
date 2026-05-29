@@ -7,6 +7,11 @@ import {
   safeHttpsUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import { extractCitationUrls } from "@/lib/services/fixtureManufacturerLlmBrowse.service";
+import {
+  buildOemSiteRestrictedQueries,
+  buildWebSpecSearchQueries,
+  combinatorialSpecPdfQueries,
+} from "@/lib/services/spec-searcher/spec-search-query-builder";
 import { guessResultSourceType } from "@/lib/services/spec-searcher/result-ranker";
 import type { SearchResult } from "@/lib/services/spec-searcher/types";
 
@@ -15,7 +20,7 @@ const SEARCH_MODEL = "gpt-4o";
 const SEARCH_TIMEOUT_MS = 90_000;
 const MAX_OPENAI_SEARCH_QUERIES = 8;
 
-/** Extra site-restricted queries tuned for common OEM catalog patterns. */
+/** Extra site-restricted queries — model + product on OEM domain only (never manufacturer name alone). */
 export function buildOpenAiManufacturerSearchQueries(input: {
   manufacturer: string;
   model?: string | null;
@@ -29,34 +34,27 @@ export function buildOpenAiManufacturerSearchQueries(input: {
     if (trimmed) out.add(trimmed);
   }
 
-  const domain = input.manufacturerDomain?.replace(/^www\./, "").toLowerCase();
-  const model = input.model?.trim() ?? "";
-  const description = input.description?.trim() ?? "";
-  const context = `${description} ${model}`.toLowerCase();
-
-  if (domain && model) {
-    out.add(`site:${domain} "${model}" filetype:pdf`);
-    out.add(`site:${domain} ${model} spec sheet pdf`);
-    out.add(`site:${domain} ${model} ordering guide pdf`);
-    out.add(`site:${domain} ${model} datasheet`);
+  for (const q of combinatorialSpecPdfQueries(input.manufacturer, input.description)) {
+    out.add(q);
   }
 
-  if (domain === "designlightprojects.co.uk") {
-    if (/mini\s*spot|minispot|led\s*star\s*mini|^4531/i.test(context)) {
-      out.add(`site:${domain} lp-ms-12 pdf`);
-      out.add(`site:${domain} 4531 LEDSTAR Mini spec sheet pdf`);
-      out.add(`site:${domain} light-projects-mini-spot datasheet`);
-    }
-    if (model) {
-      const compact = model.replace(/[\s\-_]+/g, "").toLowerCase();
-      if (compact.length >= 8) {
-        out.add(`site:${domain} ${compact.slice(0, 12)} pdf`);
-      }
-    }
+  for (const q of buildWebSpecSearchQueries({
+    fixture: {
+      fixtureId: "openai",
+      modelNumberRaw: input.model ?? undefined,
+      description: input.description ?? undefined,
+    },
+    manufacturer: input.manufacturer,
+  })) {
+    out.add(q);
   }
 
-  if (domain && description) {
-    out.add(`site:${domain} "${description}" spec sheet pdf`);
+  for (const q of buildOemSiteRestrictedQueries({
+    manufacturerDomain: input.manufacturerDomain,
+    model: input.model,
+    productName: input.description,
+  })) {
+    out.add(q);
   }
 
   return [...out].slice(0, MAX_OPENAI_SEARCH_QUERIES);
@@ -149,6 +147,7 @@ export async function searchManufacturerSourcesWithOpenAi(input: {
       ? `Prefer URLs on these official domains and their CDNs: ${allowedDomains.join(", ")} (include api.we-ef.com for WE-EF).`
       : "Prefer the manufacturer's own corporate website only.",
     "Prioritize direct PDF URLs (filetype:pdf, /pdf/, /downloads/specs/, api.we-ef.com/.../pdf).",
+    "When no direct PDF appears in results, cite the official product page URL — the agent will follow Downloads / Specifications links from that page.",
     "Reject accessory-only sheets and wrong product families (e.g. FLC230 PDF when schedule says FLC220).",
     "Do not invent URL paths — only URLs that appear in web_search results count.",
   ].join(" ");
@@ -165,7 +164,8 @@ export async function searchManufacturerSourcesWithOpenAi(input: {
     "Run web_search for EACH of these queries (at least the first four):",
     ...queryList.map((q, i) => `${i + 1}. ${q}`),
     "",
-    "Return only official spec sheet / ordering guide PDF URLs that match the schedule evidence above.",
+    "Return official spec sheet / ordering guide PDF URLs that match the schedule evidence above.",
+    "Also include the manufacturer's product page URL when it clearly matches the product name or model, even if the PDF is not in search snippets.",
   ]
     .flat()
     .filter(Boolean)

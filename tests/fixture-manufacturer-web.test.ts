@@ -882,6 +882,18 @@ describe("isManufacturerHtmlErrorPage", () => {
     `;
     expect(isManufacturerHtmlErrorPage(product, { status: 200 })).toBe(false);
   });
+
+  it("detects Linea Light style soft-404 pages", () => {
+    const linea404 = `
+      <html><head><title>Linea Light Group</title></head>
+      <body>
+        <h1>Oops! Something went wrong</h1>
+        <p>The page you are looking for can t be found</p>
+        <a href="/">Go back to homepage</a>
+      </body></html>
+    `;
+    expect(isManufacturerHtmlErrorPage(linea404, { status: 200 })).toBe(true);
+  });
 });
 
 describe("productFamilyNameFromPageTitle", () => {

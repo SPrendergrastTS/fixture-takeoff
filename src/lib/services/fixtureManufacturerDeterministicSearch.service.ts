@@ -12,6 +12,7 @@ import {
   fetchHtmlWithCap,
   hostnameFromUrl,
   isAllowedManufacturerHost,
+  isManufacturerHtmlErrorPage,
   modelSearchTokens,
   oemSiteSearchQueries,
   peerlessScheduleFamilyTokens,
@@ -205,6 +206,43 @@ export function pruliteProductSlugsFromModel(model: string): string[] {
   return [...new Set(slugs)];
 }
 
+/** Known prulite.com spec PDFs — not /downloads/specs/{compact-model}.pdf guesses. */
+export function prudentialDirectSpecUrlGuesses(model?: string | null): string[] {
+  const upper = (model ?? "").trim().toUpperCase();
+  if (!upper) return [];
+  const origin = "https://www.prulite.com";
+  const out: string[] = [];
+
+  if (/^P43\b/.test(upper) || /\bP43[-\s]/.test(upper)) {
+    if (
+      /\bPSTD\b/.test(upper) ||
+      /\bWTW\b/.test(upper) ||
+      /\bAWL\b/.test(upper) ||
+      /\bD1R\b/.test(upper) ||
+      /\bPER\b/.test(upper) ||
+      /PERIMETER/i.test(upper)
+    ) {
+      out.push(`${origin}/wp-content/uploads/2015/12/P43_Perimeter_LED_Spec.pdf`);
+    }
+    if (/\bX3B\b/.test(upper)) {
+      out.push(
+        `${origin}/wp-content/uploads/2015/12/P43-%E2%80%94-4%CB%9D-Slot-Hard-Ceiling-X3B.pdf`
+      );
+    }
+    if (/\bAWL\b/.test(upper) || /\bD1W\b/.test(upper) || /\bD1G\b/.test(upper)) {
+      out.push(
+        `${origin}/wp-content/uploads/2021/10/P43-%E2%80%94-4%CB%9D-Recessed-Wall-Wash-LED-Spec.pdf`
+      );
+    }
+  }
+
+  if (/^BPR04|^BPRO4/.test(upper)) {
+    out.push(`${origin}/prod/f/3393/Bionic_Perim_STD_spec.pdf`);
+  }
+
+  return [...new Set(out)];
+}
+
 /** Known designlightprojects.co.uk product-range slugs from schedule text. */
 export function lightProjectsProductSlugsFromContext(
   productName?: string | null,
@@ -280,6 +318,35 @@ function slugProbePaths(host: string, slug: string): string[] {
   if (host === "designlightprojects.co.uk") {
     return [`/product-ranges/light-projects/${slug}/`, `/product-ranges/${slug}/`];
   }
+  if (host === "santacole.com" || host.endsWith(".santacole.com")) {
+    return [
+      `/en/lighting/wall-lamps/${slug}/`,
+      `/en/lighting/outdoor/${slug}/`,
+      `/en/lighting/floor-lamps/${slug}/`,
+      `/en/lighting/pendant-lamps/${slug}/`,
+      `/en/lighting/ceiling-lamps/${slug}/`,
+    ];
+  }
+  if (host === "zerolighting.com" || host.endsWith(".zerolighting.com")) {
+    return [
+      `/${slug}-utompe`,
+      `/${slug}-inompe`,
+      `/${slug}800-inompe`,
+      `/${slug}`,
+      `/products/${slug}/`,
+    ];
+  }
+  if (host === "linealight.com" || host.endsWith(".linealight.com")) {
+    const groupSlug = slug.split("-")[0] ?? slug;
+    return [
+      `/en/group_${groupSlug}/${slug}/`,
+      `/en/group_${slug}/${slug}/`,
+      `/en/products/${slug}`,
+    ];
+  }
+  if (host === "led-linear.com" || host.endsWith(".led-linear.com")) {
+    return [`/products/${slug}`, `/products/${slug}/`];
+  }
   return [`/products/${slug}`, `/product/${slug}/`, `/product/${slug}`];
 }
 
@@ -307,15 +374,6 @@ function collectSearchTokens(
   for (const t of model ? prudentialScheduleFamilyTokens(model) : []) add(t);
   for (const t of model ? peerlessScheduleFamilyTokens(model) : []) add(t);
 
-  const desc = line.scheduleDescription?.trim();
-  if (desc) {
-    for (const word of desc.split(/\s+/)) {
-      const w = word.replace(/[^A-Za-z0-9-]/g, "");
-      if (w.length >= 4 && !/^(with|from|that|this|and|the|for)$/i.test(w)) {
-        add(w);
-      }
-    }
-  }
   return ordered.slice(0, 14);
 }
 
@@ -500,6 +558,35 @@ export async function rankManufacturerProductUrlCandidates(
       rank(url, scoreProductUrlForTokens(url, tokens, productName) + 22);
     }
   }
+  if (normalizeHost(site.officialDomain) === "prulite.com") {
+    for (const url of prudentialDirectSpecUrlGuesses(model)) {
+      rank(url, scoreProductUrlForTokens(url, tokens, productName) + 28);
+    }
+  }
+  if (normalizeHost(site.officialDomain) === "santacole.com") {
+    const { santaColeProductPageUrlGuesses } = await import(
+      "@/lib/services/spec-searcher/fixture-intake-context"
+    );
+    for (const url of santaColeProductPageUrlGuesses(productName)) {
+      rank(url, scoreProductUrlForTokens(url, tokens, productName) + 22);
+    }
+  }
+  if (normalizeHost(site.officialDomain) === "zerolighting.com") {
+    const { zeroLightingProductPageUrlGuesses } = await import(
+      "@/lib/services/spec-searcher/fixture-intake-context"
+    );
+    for (const url of zeroLightingProductPageUrlGuesses(productName, model)) {
+      rank(url, scoreProductUrlForTokens(url, tokens, productName) + 22);
+    }
+  }
+  if (normalizeHost(site.officialDomain) === "led-linear.com") {
+    const { ledLinearProductPageUrlGuesses } = await import(
+      "@/lib/services/spec-searcher/fixture-intake-context"
+    );
+    for (const url of ledLinearProductPageUrlGuesses(productName, model)) {
+      rank(url, scoreProductUrlForTokens(url, tokens, productName) + 26);
+    }
+  }
   if (model.trim()) {
     for (const domain of allowed) {
       for (const url of genericSpecPdfGuesses(normalizeHost(domain), model)) {
@@ -535,7 +622,13 @@ export async function rankManufacturerProductUrlCandidates(
     }
 
     const slugCandidates = new Set<string>();
-    if (productName) {
+    if (host === "led-linear.com") {
+      const { ledLinearProductFamilySlug } = await import(
+        "@/lib/services/spec-searcher/fixture-intake-context"
+      );
+      const family = ledLinearProductFamilySlug(productName, model);
+      if (family) slugCandidates.add(family);
+    } else if (productName) {
       const slug = productName
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
@@ -571,7 +664,7 @@ export async function rankManufacturerProductUrlCandidates(
             const url = `https://${baseHost}${path}`;
             try {
               const { html, finalUrl } = await fetchHtmlWithCap(url);
-              if (html.length > 400 && !/\b404\b|not found/i.test(html.slice(0, 2000))) {
+              if (html.length > 400 && !isManufacturerHtmlErrorPage(html)) {
                 rank(finalUrl, scoreProductUrlForTokens(finalUrl, tokens, productName) + 5);
                 rankedFromFetch = true;
                 break;

@@ -2,6 +2,7 @@ import {
   assertUrlSafeForFetch,
   fetchDocumentWithCap,
   isLikelySpecDocumentUrl,
+  isManufacturerHtmlErrorPage,
   safeHttpsUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import {
@@ -33,6 +34,9 @@ export async function renderProductPagePreviewPng(input: {
       : { maxPixelWidth: 960, dpi: 120 };
 
   const fetched = await fetchDocumentWithCap(safe);
+  if (fetched.kind === "html" && isManufacturerHtmlErrorPage(fetched.html, {})) {
+    throw new Error("Product page URL resolves to a not-found error page.");
+  }
   if (fetched.kind === "pdf") {
     const png = await renderPdfPageFromBytes(
       Uint8Array.from(fetched.bytes),

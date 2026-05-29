@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { DrawingReviewClient } from "@/components/drawings/drawing-review-client";
@@ -5,6 +6,21 @@ import { getDrawingUploadById } from "@/lib/repos/drawing-upload.repo";
 import { getLatestExtractionRunForDrawingUpload } from "@/lib/repos/fixture-schedule-extraction-run.repo";
 import { scheduleFixtureScheduleProcessingAfterEnqueue } from "@/lib/services/fixtureScheduleExtractionTrigger.service";
 import { parseFixtureSchedulePreviewJson } from "@/schemas/fixtureSchedule";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ uploadId: string }>;
+}): Promise<Metadata> {
+  const { uploadId } = await params;
+  const upload = await getDrawingUploadById(uploadId.trim());
+  if (!upload) return { title: "Review schedule" };
+
+  const label = upload.label?.trim() || upload.originalFileName;
+  return {
+    title: label ? `Review · ${label}` : "Review schedule",
+  };
+}
 
 export default async function DrawingReviewPage({
   params,

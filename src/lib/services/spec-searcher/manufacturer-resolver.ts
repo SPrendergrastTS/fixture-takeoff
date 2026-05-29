@@ -7,10 +7,20 @@ import type { SpecSearchInput } from "@/lib/services/spec-searcher/types";
 
 export type ManufacturerResolution = {
   manufacturer: string;
+  /** Full schedule text when it differs from the OEM used for search (e.g. includes "via distributor"). */
+  scheduleManufacturer?: string | null;
   domain: string | null;
   confidence: number;
   reasons: string[];
 };
+
+/** Primary OEM before "via distributor/rep" suffix — used for search and domain lookup. */
+export function primaryOemManufacturerName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const primary = trimmed.split(/\s+via\s+/i)[0]?.trim();
+  return primary || trimmed;
+}
 
 const MANUFACTURER_ALIASES: Record<string, { label: string; domain: string }> = {
   lithonia: { label: "Lithonia Lighting", domain: "acuitybrands.com" },
@@ -37,26 +47,39 @@ export function resolveManufacturer(input: SpecSearchInput): ManufacturerResolut
   const raw = input.manufacturerNormalized ?? input.manufacturerRaw ?? "";
   const reasons: string[] = [];
   if (!raw.trim()) {
-    return { manufacturer: "", domain: null, confidence: 0, reasons: ["No manufacturer provided"] };
+    return {
+      manufacturer: "",
+      scheduleManufacturer: null,
+      domain: null,
+      confidence: 0,
+      reasons: ["No manufacturer provided"],
+    };
   }
 
-  const key = normalizeManufacturerKey(raw);
-  const alias = lookupAlias(raw);
+  const searchName = primaryOemManufacturerName(raw);
+  if (searchName !== raw.trim()) {
+    reasons.push(`Using primary OEM "${searchName}" (schedule lists "${raw.trim()}")`);
+  }
+
+  const alias = lookupAlias(searchName) ?? lookupAlias(raw);
   if (alias) {
     reasons.push(`Known alias map: ${alias.label}`);
     return {
       manufacturer: alias.label,
+      scheduleManufacturer: raw.trim(),
       domain: alias.domain,
       confidence: 0.9,
       reasons,
     };
   }
 
-  const knownDomain = lookupKnownManufacturerDomain(raw);
+  const knownDomain =
+    lookupKnownManufacturerDomain(searchName) ?? lookupKnownManufacturerDomain(raw);
   if (knownDomain) {
     reasons.push(`Known manufacturer domain map: ${knownDomain}`);
     return {
-      manufacturer: raw.trim(),
+      manufacturer: searchName,
+      scheduleManufacturer: raw.trim(),
       domain: knownDomain,
       confidence: 0.85,
       reasons,
@@ -67,7 +90,8 @@ export function resolveManufacturer(input: SpecSearchInput): ManufacturerResolut
   if (hintDomain) {
     reasons.push(`Manufacturer domain hint from intake contacts: ${hintDomain}`);
     return {
-      manufacturer: raw.trim(),
+      manufacturer: searchName,
+      scheduleManufacturer: raw.trim(),
       domain: hintDomain,
       confidence: 0.65,
       reasons,
@@ -75,7 +99,8 @@ export function resolveManufacturer(input: SpecSearchInput): ManufacturerResolut
   }
 
   return {
-    manufacturer: raw.trim(),
+    manufacturer: searchName,
+    scheduleManufacturer: raw.trim(),
     domain: null,
     confidence: 0.4,
     reasons: ["Manufacturer domain unresolved"],

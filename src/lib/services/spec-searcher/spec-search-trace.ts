@@ -59,6 +59,7 @@ export function formatSearchAttemptSource(source: string): string {
     "proactive-openai-web-search": "OpenAI web search (initial)",
     "extended-openai-web-search": "OpenAI web search (extended)",
     "intake-openai-research": "Intake-driven OpenAI research",
+    "intake-reverse-image-search": "Schedule image search",
     "intake-openai-llm-browse": "Intake LLM browse",
     "openai-web-search": "OpenAI web search",
     "product-page-drill": "Product page drill-down",

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  applyCanonicalScheduleFieldEdits,
   buildCanonicalScheduleFields,
   normalizeFixtureCandidate,
   shouldAttemptLlmNormalization,
 } from "@/lib/services/fixture-intake/normalize-fixture-attributes.service";
 import type { FixtureCandidate } from "@/lib/services/fixture-intake/types";
+import type { FixtureSeed } from "@/lib/fixture-intake/types";
 
 function baseCandidate(overrides: Partial<FixtureCandidate> = {}): FixtureCandidate {
   return {
@@ -138,5 +140,59 @@ describe("normalize fixture attributes", () => {
       technicalAttributes: {},
     });
     expect(needsLlm).toBe(true);
+  });
+
+  it("applies canonical field edits to fixture seeds", () => {
+    const fixture: FixtureSeed = {
+      fixtureId: "fx-1",
+      tag: "L1",
+      manufacturerRaw: "WE-EF",
+      manufacturerNormalized: "WE-EF",
+      modelNumberRaw: "139-2512",
+      modelNumberCleanGuess: null,
+      description: "FLC220 LED (GP)",
+      quantity: null,
+      technicalAttributes: { wattage: "42W", lumens: "1343lm", cri: "80", type: "LED" },
+      contacts: [],
+      sourceEvidence: [
+        {
+          id: null,
+          fieldName: "productName",
+          value: "FLC220 LED (GP)",
+          rawText: "FLC220 LED (GP)",
+          sourceFile: "schedule.pdf",
+          page: 2,
+          sheet: null,
+          row: null,
+          column: null,
+          inferred: false,
+          extractor: "test",
+        },
+      ],
+      confidence: { requiredFields: 1, modelConfidence: 1, quantityConfidence: 1, overall: 1 },
+      status: "ready_for_search",
+      searchHints: [],
+    };
+
+    const fields = buildCanonicalScheduleFields({
+      tag: fixture.tag,
+      manufacturerRaw: fixture.manufacturerRaw,
+      manufacturerNormalized: fixture.manufacturerNormalized,
+      modelNumberRaw: fixture.modelNumberRaw,
+      product: "FLC220 LED (GP)",
+      description: fixture.description,
+      technicalAttributes: fixture.technicalAttributes,
+    });
+
+    const updated = applyCanonicalScheduleFieldEdits(
+      fixture,
+      fields.map((field) =>
+        field.key === "wattage" ? { ...field, value: "50W" } : field
+      ),
+      2
+    );
+
+    expect(updated.technicalAttributes.wattage).toBe("50W");
+    expect(updated.manufacturerNormalized).toBe("WE-EF");
   });
 });

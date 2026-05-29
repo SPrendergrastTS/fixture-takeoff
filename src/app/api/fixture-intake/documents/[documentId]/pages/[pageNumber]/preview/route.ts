@@ -32,7 +32,7 @@ export async function GET(
       : { maxPixelWidth: 960, dpi: 120 };
 
   try {
-    const bytes = getLocalIntakeDocumentBytes(documentId);
+    const bytes = await getLocalIntakeDocumentBytes(documentId);
     const png = await renderPdfPageFromBytes(new Uint8Array(bytes), pageNumber, renderOptions);
 
     return new NextResponse(new Uint8Array(png), {

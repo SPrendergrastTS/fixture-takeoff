@@ -815,26 +815,12 @@ async function imagesForTag(
   return out;
 }
 
-async function extractImagesFromPage(
-  pageNumber: number,
-  doc: PdfDoc,
-  wantedTags: Set<string>
-): Promise<Map<string, string[]>> {
-  if (wantedTags.size === 0) return new Map();
-
-  const page = await doc.getPage(pageNumber);
-  try {
-    return await extractImagesFromPageContent(page, pageNumber, wantedTags);
-  } finally {
-    page.cleanup();
-  }
-}
-
 async function extractImagesFromPageContent(
   page: PdfPage,
   pageNumber: number,
   wantedTags: Set<string>
-): Promise<Map<string, string[]>> {
+): Promise<Map<string, Buffer[]>> {
+  void pageNumber;
   const buffersByTag = new Map<string, Buffer[]>();
   const fingerprintsByTag = new Map<string, Set<string>>();
 
@@ -918,24 +904,108 @@ async function extractImagesFromPageContent(
     }
   }
 
-  const out = new Map<string, string[]>();
+  const out = new Map<string, Buffer[]>();
   for (const [tag, buffers] of buffersByTag) {
-    if (buffers.length === 0) continue;
-    const fileIds: string[] = [];
-    for (let i = 0; i < buffers.length; i++) {
-      const png = buffers[i]!;
-      const file = await saveUploadedFile({
-        originalName: `${tag}-schedule-p${pageNumber}-${i === 0 ? "fixture" : `related-${i}`}.png`,
-        bytes: png,
-        mimeType: "image/png",
-        sizeBytes: png.length,
-      });
-      fileIds.push(file.id);
-    }
-    out.set(tag, fileIds);
+    if (buffers.length > 0) out.set(tag, buffers);
   }
 
   return out;
+}
+
+async function extractImagesFromPage(
+  pageNumber: number,
+  doc: PdfDoc,
+  wantedTags: Set<string>
+): Promise<Map<string, string[]>> {
+  if (wantedTags.size === 0) return new Map();
+
+  const page = await doc.getPage(pageNumber);
+  try {
+    const buffersByTag = await extractImagesFromPageContent(page, pageNumber, wantedTags);
+    const out = new Map<string, string[]>();
+    for (const [tag, buffers] of buffersByTag) {
+      const fileIds: string[] = [];
+      for (let i = 0; i < buffers.length; i++) {
+        const png = buffers[i]!;
+        const file = await saveUploadedFile({
+          originalName: `${tag}-schedule-p${pageNumber}-${i === 0 ? "fixture" : `related-${i}`}.png`,
+          bytes: png,
+          mimeType: "image/png",
+          sizeBytes: png.length,
+        });
+        fileIds.push(file.id);
+      }
+      out.set(tag, fileIds);
+    }
+    return out;
+  } finally {
+    page.cleanup();
+  }
+}
+
+/** Extract embedded fixture product images keyed by schedule tag (no file persistence). */
+export async function extractScheduleProductImageBuffersFromPdfBytes(
+  pdfBytes: Uint8Array,
+  tags: Array<{ tag: string; sourcePageNumbers?: number[] }>,
+  schedulePageNumbers: number[]
+): Promise<Map<string, Buffer[]>> {
+  ensurePdfJsWorkerSrc();
+
+  const tagsNeeded = new Map<string, { tag: string; sourcePageNumbers?: number[] }>();
+  for (const entry of tags) {
+    const tag = entry.tag.trim().toUpperCase();
+    if (!tag) continue;
+    tagsNeeded.set(tag, { tag, sourcePageNumbers: entry.sourcePageNumbers });
+  }
+  if (tagsNeeded.size === 0) return new Map();
+
+  const pageToTags = new Map<number, Set<string>>();
+  for (const [tag, entry] of tagsNeeded) {
+    const pages = new Set<number>();
+    for (const page of entry.sourcePageNumbers ?? []) {
+      if (page > 0) pages.add(page);
+    }
+    if (pages.size === 0) {
+      for (const page of schedulePageNumbers) pages.add(page);
+    }
+    for (const page of pages) {
+      const set = pageToTags.get(page) ?? new Set<string>();
+      set.add(tag);
+      pageToTags.set(page, set);
+    }
+  }
+
+  const buffersByTag = new Map<string, Buffer[]>();
+  for (const [pageNumber, wanted] of pageToTags) {
+    const remaining = new Set(
+      [...wanted].filter((tag) => (buffersByTag.get(tag)?.length ?? 0) === 0)
+    );
+    if (remaining.size === 0) continue;
+
+    const doc = await getDocument({
+      data: pdfBytes.slice(),
+      useSystemFonts: true,
+      disableFontFace: true,
+    }).promise;
+    try {
+      const page = await doc.getPage(pageNumber);
+      try {
+        const found = await extractImagesFromPageContent(page, pageNumber, remaining);
+        for (const [tag, buffers] of found) {
+          if (!buffers.length) continue;
+          buffersByTag.set(tag, buffers);
+        }
+      } finally {
+        page.cleanup();
+      }
+    } catch {
+      /* skip page */
+    } finally {
+      await doc.destroy();
+    }
+  }
+
+  return buffersByTag;
 }
 
 /**

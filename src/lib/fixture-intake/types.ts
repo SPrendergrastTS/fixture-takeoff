@@ -58,11 +58,13 @@ export type FixtureSeed = {
   };
   status: FixtureStatus;
   searchHints: string[];
+  scheduleProductImageFileId?: string | null;
 };
 
 export type ExtractionResult = {
   document: IntakeDocument;
   fixtures: FixtureSeed[];
+  warnings?: string[];
 };
 
 export type SearchTask = {
@@ -71,4 +73,25 @@ export type SearchTask = {
   status: string;
   payload: FixtureSeed;
 };
+
+export type FixtureAttachedFile = {
+  id: string;
+  fixtureId: string;
+  filename: string;
+  contentType: string | null;
+  size: number;
+  uploadedAt: string;
+};
+
+/** Agent 2 output status for workbench display. */
+export type SpecFindPhaseStatus = "found" | "partial" | "not_found" | "needs_review" | "pending";
+
+/** Agent 3 output status for workbench display. */
+export type ModelConfigurePhaseStatus =
+  | "resolved"
+  | "resolved_partial"
+  | "needs_review"
+  | "not_found"
+  | "conflicting_sources"
+  | "pending";
 

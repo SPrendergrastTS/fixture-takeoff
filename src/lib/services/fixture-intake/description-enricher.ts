@@ -288,6 +288,7 @@ export function enrichCandidateFromScheduleDescription(
     appendEvidence(evidence, {
       field: "manufacturerRaw",
       value: manufacturerRaw,
+      sourceFileId: "schedule-description",
       sourceFileName: "schedule-description",
       evidenceText: description.slice(0, 240),
       confidence: 0.72,
@@ -297,6 +298,7 @@ export function enrichCandidateFromScheduleDescription(
     appendEvidence(evidence, {
       field: "modelNumberRaw",
       value: modelNumberRaw,
+      sourceFileId: "schedule-description",
       sourceFileName: "schedule-description",
       evidenceText: description.slice(0, 240),
       confidence: 0.68,

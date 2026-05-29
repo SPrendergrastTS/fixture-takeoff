@@ -31,12 +31,14 @@ function isCachedClientCurrent(client: PrismaClient | undefined): client is Pris
     fixtureAgentMemory?: { findUnique?: unknown };
     fixtureSchedule?: { findMany?: unknown };
     drawingUpload?: { findMany?: unknown };
+    fixtureIntakeDocument?: { findMany?: unknown };
   };
   return (
     typeof delegates.supplierAgentMemory?.findUnique === "function" &&
     typeof delegates.fixtureAgentMemory?.findUnique === "function" &&
     typeof delegates.fixtureSchedule?.findMany === "function" &&
-    typeof delegates.drawingUpload?.findMany === "function"
+    typeof delegates.drawingUpload?.findMany === "function" &&
+    typeof delegates.fixtureIntakeDocument?.findMany === "function"
   );
 }
 

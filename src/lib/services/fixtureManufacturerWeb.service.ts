@@ -82,6 +82,8 @@ const EXTRA_OFFICIAL_DOMAINS: Record<string, string[]> = {
   "prudential lighting": ["prudentiallighting.com"],
   "light projects": ["lightprojects.co.uk"],
   lightprojects: ["lightprojects.co.uk"],
+  "linea light": ["static.linealight.com"],
+  "linea light group": ["static.linealight.com"],
 };
 
 export function allowedDomainsForBrand(manufacturer: string, primaryDomain: string): string[] {
@@ -1091,6 +1093,39 @@ export function isManufacturerHtmlErrorPage(
   }
   if (early.includes("page not found") && early.includes("back on track")) return true;
 
+  if (
+    title.includes("something went wrong") ||
+    (title.includes("oops") && /not found|can't be found|can t be found/i.test(title))
+  ) {
+    return true;
+  }
+  if (
+    early.includes("oops") &&
+    (early.includes("something went wrong") ||
+      early.includes("something is wrong") ||
+      early.includes("something's wrong"))
+  ) {
+    return true;
+  }
+  if (
+    /(?:can\s*t be found|can't be found|cannot be found)/i.test(early) &&
+    (early.includes("page you are looking for") ||
+      early.includes("go back") ||
+      early.includes("homepage"))
+  ) {
+    return true;
+  }
+  if (
+    early.includes("oops") &&
+    (early.includes("who turned the light off") ||
+      early.includes("requested page cannot be found"))
+  ) {
+    return true;
+  }
+  if (early.includes("requested page cannot be found") && /\b404\b/.test(early)) {
+    return true;
+  }
+
   return false;
 }
 
@@ -1429,6 +1464,9 @@ const KNOWN_MANUFACTURER_DOMAINS: Record<string, string> = {
   "lumen pulse": "lumenpulse.com",
   fluxwerx: "fluxwerx.com",
   "fluxwerx lighting": "fluxwerx.com",
+  "santa cole": "santacole.com",
+  "santa and cole": "santacole.com",
+  "santa & cole": "santacole.com",
 };
 
 export function lookupKnownManufacturerDomain(manufacturer: string): string | null {
@@ -1575,6 +1613,9 @@ const SPEC_PDF_PATH_HINT =
 const SPEC_PDF_URL_HINT =
   /\.pdf(?:\?|#|$)|\/pdf(?:\/|\?|$)|api\.we-ef\.com\/v\d+\/[^\s"'<>\\]*\/pdf|acuitybrands\.com\/api\/products\/getasset\/[^"'<>]+\.pdf/i;
 
+const LED_LINEAR_DATASHEET_EMBED =
+  /\/products\?(?:[^"'<>&]|&amp;)*%5Bactions%5D%5B0%5D=datasheet(?:[^"'<>&]|&amp;)*/gi;
+
 /**
  * Strong path-word hints that the URL is a spec / cut sheet even when the
  * URL has no .pdf extension. Many manufacturer CDNs serve spec PDFs at
@@ -1687,9 +1728,20 @@ export function coerceManufacturerSearchDocumentUrls(
   return { ...search, productPageUrl, specSheetUrl, productImageUrl };
 }
 
+export function isLedLinearConfiguratorSpecUrl(url: string): boolean {
+  const host = hostnameFromUrl(url);
+  if (host !== "led-linear.com" && !host?.endsWith(".led-linear.com")) return false;
+  const lower = url.toLowerCase();
+  return (
+    /tx_led_product/.test(lower) &&
+    /%5bactions%5d%5b0%5d=datasheet|\[actions\]\[0\]=datasheet/.test(lower)
+  );
+}
+
 function looksLikeSpecDocumentUrl(url: string): boolean {
   const lower = url.toLowerCase();
   if (NON_SPEC_PDF_HINT.test(lower)) return false;
+  if (isLedLinearConfiguratorSpecUrl(url)) return true;
   if (/acuitybrands\.com\/api\/products\/getasset/i.test(lower)) {
     if (/doc_type=(?:spec_sheet|specsheet)/i.test(lower)) return true;
     if (/doc_type=/i.test(lower)) return false;
@@ -1746,6 +1798,27 @@ function pushSpecCandidate(
   }
 }
 
+/** Extract LED Linear TYPO3 configurator datasheet URLs embedded in product HTML. */
+export function extractLedLinearDatasheetUrlsFromHtml(
+  html: string,
+  pageUrl: string
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  LED_LINEAR_DATASHEET_EMBED.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = LED_LINEAR_DATASHEET_EMBED.exec(html)) !== null) {
+    const raw = match[0]?.replace(/&amp;/gi, "&").trim();
+    if (!raw) continue;
+    const resolved = resolveManufacturerAssetUrl(raw, pageUrl);
+    if (!resolved || seen.has(resolved)) continue;
+    if (!isLedLinearConfiguratorSpecUrl(resolved)) continue;
+    seen.add(resolved);
+    out.push(resolved);
+  }
+  return out;
+}
+
 /** Find an official spec/cut-sheet PDF linked from a manufacturer product HTML page. */
 export function discoverSpecSheetPdfUrlFromHtml(
   html: string,
@@ -1753,6 +1826,10 @@ export function discoverSpecSheetPdfUrlFromHtml(
   allowedDomains: readonly string[]
 ): string | null {
   const candidates: Array<{ url: string; textHint: number }> = [];
+
+  for (const url of extractLedLinearDatasheetUrlsFromHtml(html, pageUrl)) {
+    pushSpecCandidate(candidates, url, pageUrl, allowedDomains, 24);
+  }
 
   // 1. Anchors with link text — read both href AND the visible text. When the
   //    text says "Download datasheet" / "Spec sheet" / etc., trust the href

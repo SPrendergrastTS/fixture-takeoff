@@ -3,9 +3,20 @@
  * until both URLs are verified, or every stage is exhausted.
  */
 
-import { lightProjectsDirectUrlGuesses } from "@/lib/services/fixtureManufacturerDeterministicSearch.service";
+import {
+  lightProjectsDirectUrlGuesses,
+  prudentialDirectSpecUrlGuesses,
+  pruliteProductSlugsFromModel,
+} from "@/lib/services/fixtureManufacturerDeterministicSearch.service";
 import {
   fixtureProductName,
+  ledLinearConfiguratorPageUrlGuesses,
+  ledLinearProductPageUrlGuesses,
+  lineaLightDirectSpecUrlGuesses,
+  lineaLightProductPageUrlGuesses,
+  santaColeProductPageUrlGuesses,
+  zeroLightingDirectSpecUrlGuesses,
+  zeroLightingProductPageUrlGuesses,
   weEfDirectSpecUrlGuesses,
   weEfProductPageUrlGuesses,
 } from "@/lib/services/spec-searcher/fixture-intake-context";
@@ -16,12 +27,16 @@ import { discoverEvidenceViaHeadlessPreview } from "@/lib/services/fixtureManufa
 import { resolveSpecSheetViaLlmBrowse } from "@/lib/services/fixtureManufacturerLlmBrowse.service";
 import {
   isLikelySpecDocumentUrl,
+  isManufacturerHtmlErrorPage,
   isManufacturerSearchResultsUrl,
   normalizeManufacturerCatalogUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import { buildFetchedPdfSource } from "@/lib/services/spec-searcher/page-fetcher";
 import { enrichSourceWithDiscoveredSpecSheet } from "@/lib/services/spec-searcher/spec-sheet-discovery";
-import { specSheetMatchesScheduleFixture } from "@/lib/services/spec-searcher/spec-sheet-identity";
+import {
+  hasUsableSpecSheetText,
+  specSheetMatchesScheduleFixture,
+} from "@/lib/services/spec-searcher/spec-sheet-identity";
 import type {
   FetchedSource,
   OrderingGuide,
@@ -35,6 +50,8 @@ export type EvidenceAccumulator = {
   specSheetUrl?: string;
   /** Last OEM PDF URL that matched identity when bytes could not be fetched. */
   fallbackSpecSheetUrl?: string;
+  /** Official spec URL matched schedule identity but CDN/WAF blocked download. */
+  urlOnlySpecAccepted?: boolean;
   bestSource: FetchedSource | null;
   guide: OrderingGuide | null;
   orderingGuidePageNumbers?: number[];
@@ -42,26 +59,100 @@ export type EvidenceAccumulator = {
   validation: ModelValidationResult;
 };
 
+function isManufacturerSiteLandingUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname.replace(/\/+$/, "") || "/";
+    if (path === "/") return true;
+    return /^\/(?:en(?:-[a-z]{2})?|default|home)$/i.test(path);
+  } catch {
+    return false;
+  }
+}
+
 export function isQualifyingProductPageUrl(url: string | null | undefined): boolean {
   const trimmed = url?.trim();
   if (!trimmed) return false;
   if (isManufacturerSearchResultsUrl(trimmed)) return false;
   if (isLikelySpecDocumentUrl(trimmed)) return false;
+  if (isManufacturerSiteLandingUrl(trimmed)) return false;
   return true;
+}
+
+export function isErrorPageFetchedSource(source: FetchedSource): boolean {
+  if (source.fetchStatus !== "ok" || source.mimeType !== "text/html") return false;
+  return isManufacturerHtmlErrorPage(source.html ?? source.text ?? "");
+}
+
+export function hasUsableSpecEvidence(state: Pick<
+  EvidenceAccumulator,
+  "guide" | "bestSource" | "specSheetUrl" | "fallbackSpecSheetUrl" | "productPageUrl" | "urlOnlySpecAccepted"
+>, fixture?: SpecSearchInput): boolean {
+  if ((state.guide?.segments.length ?? 0) > 0) return true;
+  const specUrl = state.specSheetUrl ?? state.fallbackSpecSheetUrl;
+  if (state.urlOnlySpecAccepted && Boolean(specUrl?.trim())) return true;
+  if (hasUsableSpecSheetText(state.bestSource) && Boolean(specUrl?.trim())) return true;
+
+  if (!fixture || !state.bestSource || state.bestSource.mimeType !== "text/html") {
+    return false;
+  }
+  const pageUrl = state.productPageUrl ?? state.bestSource.url;
+  if (!isQualifyingProductPageUrl(pageUrl)) return false;
+  const text = (state.bestSource.text ?? state.bestSource.html ?? "").trim();
+  if (text.length < 40) return false;
+  return fetchedSpecMatchesSchedule(fixture, state.bestSource, specUrl ?? pageUrl);
 }
 
 /** Both official product page and identity-valid spec PDF are required to stop drilling. */
 export function isOemEvidenceComplete(
   state: Pick<
     EvidenceAccumulator,
-    "productPageUrl" | "specSheetUrl" | "guide" | "bestSource"
+    "productPageUrl" | "specSheetUrl" | "guide" | "bestSource" | "urlOnlySpecAccepted"
   >
 ): boolean {
   if ((state.guide?.segments.length ?? 0) > 0) return true;
-  if (state.bestSource?.fetchStatus !== "ok") return false;
   if (!state.specSheetUrl?.trim()) return false;
+  if (state.urlOnlySpecAccepted) return true;
+  if (state.bestSource?.fetchStatus !== "ok") return false;
+  if (hasUsableSpecSheetText(state.bestSource)) return true;
   if (isQualifyingProductPageUrl(state.productPageUrl)) return true;
   return false;
+}
+
+function urlOnlySpecSource(url: string): FetchedSource {
+  return {
+    url,
+    domain: "",
+    title: "",
+    mimeType: "application/pdf",
+    text: "",
+    fetchedAt: new Date().toISOString(),
+    fetchStatus: "error",
+    sourceType: "manufacturer_pdf",
+  };
+}
+
+/** Accept official spec URLs when WAF blocks download but path matches schedule model. */
+export function tryAcceptBlockedOfficialSpecUrl(
+  fixture: SpecSearchInput,
+  url: string,
+  accumulator: EvidenceAccumulator,
+  manufacturerDomain?: string | null
+): boolean {
+  if (!isLikelySpecDocumentUrl(url)) return false;
+  if (
+    !fetchedSpecMatchesSchedule(fixture, urlOnlySpecSource(url), url)
+  ) {
+    return false;
+  }
+
+  accumulator.specSheetUrl = url;
+  accumulator.fallbackSpecSheetUrl = url;
+  accumulator.urlOnlySpecAccepted = true;
+  accumulator.productPageUrl =
+    accumulator.productPageUrl ??
+    guessProductPageUrls(fixture, manufacturerDomain)[0];
+  return true;
 }
 
 export function resolvedSpecSheetUrl(
@@ -106,9 +197,46 @@ export function guessProductPageUrls(
     }
   }
 
+  if (domain === "prulite.com" || domain.endsWith(".prulite.com")) {
+    for (const slug of pruliteProductSlugsFromModel(fixture.modelNumberRaw ?? "")) {
+      add(`https://www.prulite.com/product/${slug}/`);
+    }
+  }
+
   if (domain.includes("we-ef.com")) {
     const product = fixtureProductName(fixture) ?? fixture.description;
     for (const url of weEfProductPageUrlGuesses(product)) add(url);
+  }
+
+  if (domain === "santacole.com" || domain.endsWith(".santacole.com")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of santaColeProductPageUrlGuesses(product)) add(url);
+  }
+
+  if (domain === "zerolighting.com" || domain.endsWith(".zerolighting.com")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of zeroLightingProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
+  }
+
+  if (domain.includes("linealight.com")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of lineaLightProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
+    return out;
+  }
+
+  if (domain.includes("led-linear.com")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of ledLinearConfiguratorPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
+    for (const url of ledLinearProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
+    return out;
   }
 
   return out;
@@ -131,17 +259,60 @@ export function collectPriorityDirectSpecUrls(
 
   if (domain === "designlightprojects.co.uk") {
     const ranked = rankLightProjectsDirectUrlGuesses(
+      lightProjectsDirectUrlGuesses(fixture.description, fixture.modelNumberRaw),
       fixture.description,
-      fixture.modelNumberRaw,
-      lightProjectsDirectUrlGuesses(fixture.description, fixture.modelNumberRaw)
+      fixture.modelNumberRaw
     );
     for (const url of ranked) add(url);
+    return out;
+  }
+
+  if (domain === "prulite.com" || domain.endsWith(".prulite.com")) {
+    for (const url of prudentialDirectSpecUrlGuesses(fixture.modelNumberRaw)) add(url);
+    for (const slug of pruliteProductSlugsFromModel(fixture.modelNumberRaw ?? "")) {
+      add(`https://www.prulite.com/product/${slug}/`);
+    }
     return out;
   }
 
   if (domain.includes("we-ef.com") || domain === "we-ef.com") {
     const product = fixtureProductName(fixture) ?? fixture.description;
     for (const url of weEfDirectSpecUrlGuesses(product, fixture.modelNumberRaw)) add(url);
+    return out;
+  }
+
+  if (domain === "santacole.com" || domain.endsWith(".santacole.com")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of santaColeProductPageUrlGuesses(product)) add(url);
+    return out;
+  }
+
+  if (domain === "zerolighting.com" || domain.endsWith(".zerolighting.com")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of zeroLightingDirectSpecUrlGuesses(product)) add(url);
+    for (const url of zeroLightingProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
+    return out;
+  }
+
+  if (domain.includes("linealight.com")) {
+    for (const url of lineaLightDirectSpecUrlGuesses(fixture.modelNumberRaw)) add(url);
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of lineaLightProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
+    return out;
+  }
+
+  if (domain.includes("led-linear.com")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of ledLinearConfiguratorPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
+    for (const url of ledLinearProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
     return out;
   }
 
@@ -177,13 +348,29 @@ export async function applyValidatedSource(input: ApplySourceInput): Promise<boo
     ? input.productPageUrl!.trim()
     : input.accumulator.productPageUrl;
 
-  if (activeSpecSheetUrl) input.accumulator.specSheetUrl = activeSpecSheetUrl;
   if (productPageUrl) input.accumulator.productPageUrl = productPageUrl;
+  if (activeSpecSheetUrl) {
+    input.accumulator.specSheetUrl = activeSpecSheetUrl;
+  } else if (
+    input.workingSource.mimeType === "text/html" &&
+    isQualifyingProductPageUrl(productPageUrl)
+  ) {
+    input.accumulator.specSheetUrl = productPageUrl!;
+  }
 
   const { guide, orderingGuidePageNumbers } = await input.parseGuide(
     input.workingSource,
     input.accumulator.specSheetUrl
   );
+
+  if (
+    input.workingSource.mimeType === "application/pdf" &&
+    (guide?.segments.length ?? 0) === 0 &&
+    !hasUsableSpecSheetText(input.workingSource)
+  ) {
+    return false;
+  }
+
   input.accumulator.guide = guide;
   input.accumulator.orderingGuidePageNumbers = orderingGuidePageNumbers;
   input.accumulator.validation = input.validateGuide(guide, input.workingSource.text);
@@ -219,7 +406,7 @@ export async function drillSpecSheetFromProductPage(
       manufacturer: input.manufacturer,
       manufacturerDomain: input.manufacturerDomain,
       rankTokens: input.rankTokens,
-      productName: input.fixture.description,
+      productName: fixtureProductName(input.fixture) ?? input.fixture.description,
       fetchSource: input.fetchOfficial,
     });
 
@@ -238,6 +425,7 @@ export async function drillSpecSheetFromProductPage(
   const headless = await discoverEvidenceViaHeadlessPreview({
     url: input.productPageUrl,
     allowedDomains: input.allowedDomains,
+    scheduleModel: input.fixture.modelNumberRaw,
   });
 
   if (headless?.kind === "spec_pdf" && headless.pdfUrl) {
@@ -262,7 +450,7 @@ export async function drillSpecSheetFromProductPage(
       url: input.productPageUrl,
       manufacturer: input.manufacturer,
       model: input.fixture.modelNumberRaw ?? null,
-      productName: input.fixture.description ?? null,
+      productName: fixtureProductName(input.fixture) ?? input.fixture.description ?? null,
       allowedDomains: input.allowedDomains,
     });
     if (llmBrowse.pdfFinalUrl) {
@@ -297,29 +485,18 @@ export async function processSearchCandidate(
   candidateUrl: string,
   input: Omit<ProcessCandidateInput, "workingSource" | "productPageUrl" | "specSheetUrl">
 ): Promise<ProcessCandidateOutcome> {
-  if (isQualifyingProductPageUrl(candidateUrl)) {
-    input.accumulator.productPageUrl = input.accumulator.productPageUrl ?? candidateUrl;
-  }
-
   const fetchUrl = normalizeManufacturerCatalogUrl(candidateUrl) ?? candidateUrl;
   const fetched = await input.fetchOfficial(fetchUrl);
   if (fetched.fetchStatus !== "ok") {
-    const looksLikeSpecPdf =
-      /\.pdf(?:\?|#|$)|\/downloads\/specs\/|api\.we-ef\.com.*\/pdf/i.test(fetchUrl);
+    if (tryAcceptBlockedOfficialSpecUrl(input.fixture, fetchUrl, input.accumulator, input.manufacturerDomain)) {
+      return "accepted";
+    }
+    const looksLikeSpecPdf = isLikelySpecDocumentUrl(fetchUrl);
     if (
       looksLikeSpecPdf &&
       fetchedSpecMatchesSchedule(
         input.fixture,
-        {
-          url: fetchUrl,
-          domain: "",
-          title: "",
-          mimeType: "application/pdf",
-          text: "",
-          fetchedAt: new Date().toISOString(),
-          fetchStatus: "error",
-          sourceType: "manufacturer_pdf",
-        },
+        urlOnlySpecSource(fetchUrl),
         fetchUrl
       )
     ) {
@@ -330,6 +507,10 @@ export async function processSearchCandidate(
         guessProductPageUrls(input.fixture, input.manufacturerDomain)[0];
     }
     return "fetch_failed";
+  }
+
+  if (isErrorPageFetchedSource(fetched)) {
+    return "identity_rejected";
   }
 
   if (fetched.mimeType === "application/pdf") {
@@ -350,7 +531,7 @@ export async function processSearchCandidate(
     manufacturer: input.manufacturer,
     manufacturerDomain: input.manufacturerDomain,
     rankTokens: input.rankTokens,
-    productName: input.fixture.description,
+    productName: fixtureProductName(input.fixture) ?? input.fixture.description,
     fetchSource: input.fetchOfficial,
   });
 

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { TriangleAlertIcon } from "lucide-react";
 
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -50,33 +51,57 @@ export function ErrorState({
     const isDestructive = tone === "destructive";
 
     return (
-      <div
+      <Alert
         role="alert"
+        variant={isDestructive ? "destructive" : "default"}
         className={cn(
-          "flex flex-col gap-3 rounded-lg border px-4 py-3 sm:flex-row sm:items-start sm:justify-between",
-          isDestructive
-            ? "border-destructive/30 bg-destructive/5 dark:bg-destructive/10"
-            : "border-amber-500/35 bg-amber-50/70 dark:border-amber-500/25 dark:bg-amber-950/20",
+          "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between",
           className
         )}
       >
         <div className="flex min-w-0 flex-1 gap-3">
-          <TriangleAlertIcon
-            className={cn(
-              "mt-0.5 size-4 shrink-0",
-              isDestructive ? "text-destructive" : "text-amber-800 dark:text-amber-300"
-            )}
-            aria-hidden
-          />
+          <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold tracking-tight text-foreground">{title}</h2>
-            {description ? (
-              <p className="mt-1 text-sm leading-relaxed text-foreground/90">{description}</p>
-            ) : null}
+            <AlertTitle>{title}</AlertTitle>
+            {description ? <AlertDescription>{description}</AlertDescription> : null}
           </div>
         </div>
         {resolvedActions.length > 0 ? (
           <div className="flex shrink-0 flex-wrap items-center gap-2 sm:pt-0.5">
+            {resolvedActions.map((action) => (
+              <Button
+                key={action.label}
+                type="button"
+                variant={action.variant ?? "default"}
+                onClick={action.onClick}
+              >
+                {action.label}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+      </Alert>
+    );
+  }
+
+  if (isPage) {
+    return (
+      <div
+        role="alert"
+        className={cn(
+          "flex w-full max-w-sm flex-col gap-5 rounded-lg border bg-card px-7 py-8 text-card-foreground",
+          className
+        )}
+      >
+        <TriangleAlertIcon className="size-10 shrink-0" aria-hidden />
+        <div className="space-y-2">
+          <h2 className="text-2xl font-medium leading-tight tracking-tight">{title}</h2>
+          {description ? (
+            <p className="text-base text-muted-foreground">{description}</p>
+          ) : null}
+        </div>
+        {resolvedActions.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-2">
             {resolvedActions.map((action) => (
               <Button
                 key={action.label}
@@ -94,41 +119,16 @@ export function ErrorState({
   }
 
   return (
-    <div
+    <Alert
       role="alert"
-      className={cn(
-        "text-left",
-        isPage && "-mt-8 max-w-[325px] px-7 py-8",
-        !isPage && "max-w-none px-0 py-0",
-        className
-      )}
+      variant={tone === "destructive" ? "destructive" : "default"}
+      className={cn("max-w-none px-0 py-0", className)}
     >
-      <TriangleAlertIcon
-        className={cn("text-foreground", isPage ? "mb-6 size-5" : "mb-2 size-4")}
-        aria-hidden
-      />
-      <h2
-        className={cn(
-          "text-foreground",
-          isPage
-            ? "text-2xl font-medium leading-8 tracking-tight"
-            : "text-sm font-semibold tracking-tight"
-        )}
-      >
-        {title}
-      </h2>
-      {description ? (
-        <p
-          className={cn(
-            "text-foreground/90",
-            isPage ? "mb-5 text-sm font-normal leading-[21px]" : "mt-1 text-sm leading-relaxed"
-          )}
-        >
-          {description}
-        </p>
-      ) : null}
+      <TriangleAlertIcon className="mb-2 size-4" aria-hidden />
+      <AlertTitle>{title}</AlertTitle>
+      {description ? <AlertDescription>{description}</AlertDescription> : null}
       {resolvedActions.length > 0 ? (
-        <div className={cn("flex flex-wrap items-center gap-2", !isPage && "mt-3")}>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           {resolvedActions.map((action) => (
             <Button
               key={action.label}
@@ -141,7 +141,7 @@ export function ErrorState({
           ))}
         </div>
       ) : null}
-    </div>
+    </Alert>
   );
 }
 

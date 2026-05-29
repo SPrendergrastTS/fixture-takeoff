@@ -13,7 +13,7 @@ export async function POST(
 
     if (!isRemoteFixtureIntakeConfigured()) {
       try {
-        return Response.json(approveLocalIntakeFixture(fixtureId));
+        return Response.json(await approveLocalIntakeFixture(fixtureId));
       } catch (error) {
         if (error instanceof LocalIntakeError) {
           return Response.json({ error: error.message }, { status: error.status });

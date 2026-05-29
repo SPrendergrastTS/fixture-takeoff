@@ -1,9 +1,26 @@
 import { toPdfUint8Array } from "@/lib/services/fixtureSchedulePdf.service";
 import {
   buildTagHighlightCache,
+  lookupCacheKey,
   type NormalizedHighlight,
 } from "@/lib/services/fixture-intake/pdf-page-highlights";
 import type { DocumentFileInput, FixtureCandidate } from "@/lib/services/fixture-intake/types";
+
+function evidenceValuesForCandidate(candidate: FixtureCandidate): string[] {
+  const values = new Set<string>();
+
+  for (const item of candidate.evidence) {
+    if (item.field === "tag") continue;
+    const value = item.value?.trim();
+    if (value && value.length >= 2) values.add(value);
+  }
+
+  if (candidate.manufacturerRaw?.trim()) values.add(candidate.manufacturerRaw.trim());
+  if (candidate.modelNumberRaw?.trim()) values.add(candidate.modelNumberRaw.trim());
+  if (candidate.description?.trim()) values.add(candidate.description.trim());
+
+  return [...values];
+}
 
 export async function attachPdfEvidenceHighlights(
   candidates: FixtureCandidate[],
@@ -19,7 +36,7 @@ export async function attachPdfEvidenceHighlights(
   const highlightCache = new Map<string, NormalizedHighlight | null>();
 
   for (const [fileId, bytes] of bytesByFileId) {
-    const lookups: Array<{ pageNumber: number; tag: string }> = [];
+    const lookups: Array<{ pageNumber: number; tag: string; evidenceValues: string[] }> = [];
     const seen = new Set<string>();
 
     for (const candidate of candidates) {
@@ -29,10 +46,19 @@ export async function attachPdfEvidenceHighlights(
       );
       if (!pageEvidence?.pageNumber) continue;
 
-      const cacheKey = `${pageEvidence.pageNumber}:${candidate.tag.trim().toUpperCase()}`;
+      const evidenceValues = evidenceValuesForCandidate(candidate);
+      const cacheKey = lookupCacheKey({
+        pageNumber: pageEvidence.pageNumber,
+        tag: candidate.tag,
+        evidenceValues,
+      });
       if (seen.has(cacheKey)) continue;
       seen.add(cacheKey);
-      lookups.push({ pageNumber: pageEvidence.pageNumber, tag: candidate.tag });
+      lookups.push({
+        pageNumber: pageEvidence.pageNumber,
+        tag: candidate.tag,
+        evidenceValues,
+      });
     }
 
     if (lookups.length === 0) continue;
@@ -49,7 +75,11 @@ export async function attachPdfEvidenceHighlights(
     const pageEvidence = candidate.evidence.find((item) => item.pageNumber);
     if (!pageEvidence?.pageNumber) return candidate;
 
-    const cacheKey = `${pageEvidence.sourceFileId}:${pageEvidence.pageNumber}:${candidate.tag.trim().toUpperCase()}`;
+    const cacheKey = `${pageEvidence.sourceFileId}:${lookupCacheKey({
+      pageNumber: pageEvidence.pageNumber,
+      tag: candidate.tag,
+      evidenceValues: evidenceValuesForCandidate(candidate),
+    })}`;
     const highlight = highlightCache.get(cacheKey);
     if (!highlight) return candidate;
 

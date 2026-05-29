@@ -1,4 +1,5 @@
-import type { CanonicalScheduleField } from "@/schemas/fixture-intake-normalized";
+import type { FixtureSeed } from "@/lib/fixture-intake/types";
+import type { CanonicalScheduleField } from "@/schemas/fixtureScheduleColumns";
 import {
   isLabelOnlyScheduleValue,
   stripScheduleValuePrefix,
@@ -282,6 +283,114 @@ export function buildCanonicalScheduleFields(input: {
   }
 
   return fields;
+}
+
+const TOP_LEVEL_CANONICAL_KEYS = new Set([
+  "tag",
+  "manufacturer",
+  "model",
+  "product",
+  "description",
+  "quantity",
+  "location",
+]);
+
+export function applyCanonicalScheduleFieldEdits(
+  fixture: FixtureSeed,
+  fields: CanonicalScheduleField[],
+  page?: number
+): FixtureSeed {
+  const next: FixtureSeed = {
+    ...fixture,
+    technicalAttributes: { ...(fixture.technicalAttributes ?? {}) },
+    sourceEvidence: fixture.sourceEvidence.map((item) => ({ ...item })),
+  };
+  const attrs = next.technicalAttributes as TechnicalAttributes;
+
+  const upsertEvidence = (fieldName: string, value: string) => {
+    const trimmed = value.trim();
+    const idx = next.sourceEvidence.findIndex(
+      (item) => item.fieldName === fieldName && (page == null || item.page === page)
+    );
+    if (idx >= 0) {
+      if (!trimmed) {
+        next.sourceEvidence.splice(idx, 1);
+        return;
+      }
+      next.sourceEvidence[idx] = {
+        ...next.sourceEvidence[idx]!,
+        value: trimmed,
+        rawText: trimmed,
+      };
+      return;
+    }
+    if (!trimmed) return;
+    const ref = next.sourceEvidence.find((item) => page == null || item.page === page) ?? next.sourceEvidence[0];
+    next.sourceEvidence.push({
+      id: null,
+      fieldName,
+      value: trimmed,
+      rawText: trimmed,
+      sourceFile: ref?.sourceFile ?? "",
+      page: page ?? ref?.page ?? null,
+      sheet: null,
+      row: null,
+      column: null,
+      inferred: false,
+      extractor: "manual",
+    });
+  };
+
+  for (const field of fields) {
+    const value = field.value.trim();
+
+    switch (field.key) {
+      case "tag":
+        next.tag = value || null;
+        break;
+      case "manufacturer":
+        next.manufacturerRaw = value || null;
+        next.manufacturerNormalized = value || null;
+        break;
+      case "model":
+        next.modelNumberRaw = value || null;
+        break;
+      case "description":
+        next.description = value || null;
+        break;
+      case "quantity": {
+        const parsed = Number.parseFloat(value);
+        next.quantity = value && Number.isFinite(parsed) ? parsed : null;
+        break;
+      }
+      case "product":
+        upsertEvidence("productName", value);
+        break;
+      case "location":
+        upsertEvidence("location", value);
+        break;
+      default:
+        break;
+    }
+  }
+
+  for (const field of fields) {
+    if (TOP_LEVEL_CANONICAL_KEYS.has(field.key)) continue;
+    const value = field.value.trim();
+    const attrKey = DIRECT_EVIDENCE_ATTR_MAP[field.key];
+    if (attrKey) {
+      if (value) attrs[attrKey] = value;
+      else delete attrs[attrKey];
+      continue;
+    }
+    if (value) {
+      (attrs as Record<string, string>)[field.key] = value;
+    } else {
+      delete (attrs as Record<string, unknown>)[field.key];
+    }
+  }
+
+  return next;
 }
 
 export function shouldAttemptLlmNormalization(input: {

@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
 import { DrawingUploadWizard } from "@/components/drawings/drawing-upload-wizard";
 import { listRecentDrawingUploads } from "@/lib/repos/drawing-upload.repo";
+
+export const metadata: Metadata = {
+  title: "Uploads",
+};
 
 export default async function HomePage() {
   const uploads = await listRecentDrawingUploads({ limit: 12 });

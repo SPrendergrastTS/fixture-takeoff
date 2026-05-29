@@ -120,7 +120,7 @@ export function ThinkingStepTree({
                 {step.label}
               </p>
               {step.detail?.trim() && !step.id.startsWith("evaluate") ? (
-                <p className="mt-0.5 text-[10px] leading-snug text-muted-foreground/90">
+                <p className="mt-0.5 text-xs leading-snug text-muted-foreground/90">
                   {step.detail.trim()}
                 </p>
               ) : null}
@@ -212,7 +212,7 @@ export function ExpandableProgressCard({
               {trailingCounter ? (
                 <span
                   aria-hidden
-                  className="pointer-events-none invisible select-none font-mono text-[11px] tabular-nums"
+                  className="pointer-events-none invisible select-none font-mono text-xs tabular-nums"
                 >
                   {trailingCounter}
                 </span>
@@ -294,7 +294,7 @@ export function ThinkingProgressPanel({
         }
         trailing={
           <div className="flex shrink-0 items-center gap-2">
-            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
               {percent}%
             </span>
             {onStop ? (
@@ -394,7 +394,7 @@ export function ThinkingProgressPanel({
       }
       trailing={
         <div className="flex shrink-0 items-center gap-2">
-          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="font-mono text-xs tabular-nums text-muted-foreground">
             {percent}%
           </span>
           {onStop ? (
@@ -419,7 +419,7 @@ export function ThinkingProgressPanel({
       progress={percent}
       trailingCounter={`${percent}%`}
       footer={
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Phase {Math.min(done + 1, total)} of {total}
         </p>
       }

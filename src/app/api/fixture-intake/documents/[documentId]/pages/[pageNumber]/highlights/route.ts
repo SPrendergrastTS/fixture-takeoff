@@ -35,7 +35,7 @@ export async function GET(
       .map((value) => value.trim())
       .filter(Boolean);
 
-    const bytes = getLocalIntakeDocumentBytes(documentId);
+    const bytes = await getLocalIntakeDocumentBytes(documentId);
     const highlight = await computeTagHighlightOnPage(
       new Uint8Array(bytes),
       pageNumber,

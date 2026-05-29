@@ -15,8 +15,8 @@ export async function PATCH(
 
   if (!isRemoteFixtureIntakeConfigured()) {
     try {
-      const body = (await req.json()) as { filename?: string };
-      const document = renameLocalIntakeDocument(documentId, body.filename ?? "");
+      const body = (await req.json()) as { projectName?: string };
+      const document = await renameLocalIntakeDocument(documentId, body.projectName ?? "");
       return Response.json({ document });
     } catch (error) {
       if (error instanceof LocalIntakeError) {
@@ -44,7 +44,7 @@ export async function DELETE(
 
   if (!isRemoteFixtureIntakeConfigured()) {
     try {
-      deleteLocalIntakeDocument(documentId);
+      await deleteLocalIntakeDocument(documentId);
       return new NextResponse(null, { status: 204 });
     } catch (error) {
       if (error instanceof LocalIntakeError) {

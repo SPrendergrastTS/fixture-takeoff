@@ -943,25 +943,25 @@ export function FixtureManufacturerEnrichmentCell({
                   {retryGuidance.modelComparison && !showOrderCodeGuide ? (
                     <div className="mt-2 flex flex-col gap-2">
                       <div className="min-w-0 rounded border border-border/60 bg-background/40 px-2 py-1.5">
-                        <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                           Schedule
                         </p>
-                        <p className="mt-0.5 break-all font-mono text-[11px] leading-snug text-foreground">
+                        <p className="mt-0.5 break-all font-mono text-xs leading-snug text-foreground">
                           {retryGuidance.modelComparison.schedule}
                         </p>
                       </div>
                       <div className="min-w-0 rounded border border-border/60 bg-background/40 px-2 py-1.5">
-                        <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
                           Resolved (OEM)
                         </p>
-                        <p className="mt-0.5 break-all font-mono text-[11px] leading-snug text-foreground">
+                        <p className="mt-0.5 break-all font-mono text-xs leading-snug text-foreground">
                           {retryGuidance.modelComparison.resolved}
                         </p>
                       </div>
                     </div>
                   ) : localEnrichment?.modelConfigurationCompleteness != null &&
                     scheduleModel.trim() ? (
-                    <p className="mt-2 text-[11px] text-muted-foreground">
+                    <p className="mt-2 text-xs text-muted-foreground">
                       Order code{" "}
                       {Math.round(localEnrichment.modelConfigurationCompleteness * 100)}% confirmed
                       {localEnrichment.unknownConfigurationItems?.length
@@ -1036,7 +1036,7 @@ export function FixtureManufacturerEnrichmentCell({
                       }
                       disabled={reprocessing}
                     />
-                    <p className="text-[10px] text-muted-foreground">
+                    <p className="text-xs text-muted-foreground">
                       Primary source for verifying the order code. Paste here if the agent
                       could not auto-discover one.
                     </p>
@@ -1235,7 +1235,7 @@ export function FixtureManufacturerEnrichmentCell({
 
               {fixtureDataEntries.length > 0 ? (
                 <div className="rounded-md border">
-                  <p className="border-b px-3 py-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  <p className="border-b px-3 py-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                     Fixture data
                   </p>
                   <dl className="divide-y text-xs">

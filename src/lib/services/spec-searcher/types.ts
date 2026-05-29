@@ -12,6 +12,8 @@ export type SpecSearchInput = {
   modelNumberRaw?: string;
   modelNumberCleanGuess?: string;
   description?: string;
+  /** PNG crop from schedule PDF row — used for visual OEM search. */
+  referenceImagePng?: Uint8Array;
   technicalAttributes?: TechnicalAttributes;
   contacts?: FixtureContact[];
   manufacturerDomainHints?: string[];
@@ -153,6 +155,48 @@ export type SpecSearchBatchResult = {
   };
 };
 
+export type SpecFindStatus = "found" | "partial" | "not_found" | "needs_review";
+
+export type ConfidenceScore = {
+  score: number;
+  label: "high" | "medium" | "low" | "needs_review";
+  factors: string[];
+};
+
+export type SpecFindResult = {
+  fixtureId: string;
+  tag?: string;
+  status: SpecFindStatus;
+  manufacturer: string;
+  manufacturerDomain?: string;
+  productPageUrl?: string;
+  specSheetUrl?: string;
+  fetchedSource?: FetchedSource;
+  orderingGuidePreview?: OrderingGuide;
+  orderingGuidePageNumbers?: number[];
+  searchAttempts: SearchAttempt[];
+  rejectedSources: string[];
+  evidence: SpecEvidence[];
+  confidence: ConfidenceScore;
+  officialSource: boolean;
+};
+
+export type SpecFindBatchResult = {
+  projectId?: string;
+  found: SpecFindResult[];
+  partial: SpecFindResult[];
+  needsReview: SpecFindResult[];
+  notFound: SpecFindResult[];
+  summary: {
+    total: number;
+    found: number;
+    partial: number;
+    needsReview: number;
+    notFound: number;
+    averageConfidence: number;
+  };
+};
+
 export type SpecSearchOptions = {
   maxConcurrency?: number;
   maxSearchAttemptsPerFixture?: number;
@@ -164,6 +208,8 @@ export type SpecSearchOptions = {
   useOpenAiWebSearchFallback?: boolean;
   /** Max headless Chromium retries per fixture when HTTP fetch is blocked. */
   maxHeadlessPdfAttempts?: number;
+  /** Intake batch: fewer retries, one OpenAI pass, skip slow rescue stages. */
+  fastBatchMode?: boolean;
 };
 
 export type WebSearchProvider = {
@@ -179,7 +225,7 @@ export type SpecSearcherCache = {
 };
 
 export const DEFAULT_SPEC_SEARCH_OPTIONS: Required<SpecSearchOptions> = {
-  maxConcurrency: 2,
+  maxConcurrency: 6,
   maxSearchAttemptsPerFixture: 14,
   maxFetchedSourcesPerFixture: 14,
   maxOfficialDomainSearches: 8,
@@ -187,6 +233,7 @@ export const DEFAULT_SPEC_SEARCH_OPTIONS: Required<SpecSearchOptions> = {
   requireOfficialSource: true,
   useOpenAiWebSearchFallback: true,
   maxHeadlessPdfAttempts: 12,
+  fastBatchMode: false,
 };
 
 export const PLACEHOLDER_PREFIX = "__";

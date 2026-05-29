@@ -18,9 +18,16 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Parkfolio — Parking portfolio",
+  title: {
+    default: "Takeoff",
+    template: "%s · Takeoff",
+  },
   description:
-    "Internal dashboard for parking garage portfolios: NOI, occupancy, markets, and vendor ops.",
+    "Upload architectural PDFs, extract lighting fixture schedules, and find OEM spec sheets.",
+  applicationName: "Takeoff",
+  metadataBase: process.env.VERCEL_URL
+    ? new URL(`https://${process.env.VERCEL_URL}`)
+    : undefined,
 };
 
 function AppShell({ children }: { children: React.ReactNode }) {

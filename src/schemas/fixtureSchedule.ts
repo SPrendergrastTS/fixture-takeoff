@@ -262,6 +262,23 @@ export function formatExtractionStepLabel(step: string | null | undefined): stri
     return "Spec searcher agent";
   }
 
+  if (s.startsWith("spec-find:")) {
+    if (s === "spec-find:plan") return "Planning OEM search queries";
+    const tagStep = /^spec-find:resolve:([^:]+)$/.exec(s);
+    if (tagStep) return `Finding spec sheets for ${tagStep[1]}`;
+    if (s === "spec-find:resolve") return "Finding OEM spec sheets per fixture";
+    return "Spec find agent";
+  }
+
+  if (s.startsWith("model-configure:")) {
+    if (s === "model-configure:parse") return "Parsing ordering guides from spec sheets";
+    const tagStep = /^model-configure:resolve:([^:]+)$/.exec(s);
+    if (tagStep) return `Determining order code for ${tagStep[1]}`;
+    if (s === "model-configure:validate") return "Validating model against ordering guide";
+    if (s === "model-configure:resolve") return "Determining order codes per fixture";
+    return "Model configure agent";
+  }
+
   if (s.startsWith("discover:")) {
     if (s === "discover:toc_scan") return "Scanning sheet index / table of contents";
     if (s === "discover:classify_pages") return "Classifying pages (schedule, RCP, spec, cut sheet)";
@@ -813,12 +830,24 @@ export function isExtractionThinkingComplete(
 /** True when the run step belongs to the lean intake + spec-searcher pipeline. */
 export function isLeanPipelineExtractionStep(step: string | null | undefined): boolean {
   const s = step?.trim() ?? "";
-  return s.startsWith("intake:") || s.startsWith("spec-search:");
+  return (
+    s.startsWith("intake:") ||
+    s.startsWith("spec-search:") ||
+    s.startsWith("spec-find:") ||
+    s.startsWith("model-configure:")
+  );
 }
 
 function isLeanPipelineTrace(completedTraceSteps: Iterable<string> | undefined): boolean {
   for (const step of completedTraceSteps ?? []) {
-    if (step === "intake" || step === "spec-search") return true;
+    if (
+      step === "intake" ||
+      step === "spec-search" ||
+      step === "spec-find" ||
+      step === "model-configure"
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -835,13 +864,25 @@ const LEAN_SPEC_SEARCH_SUBSTEPS: PhaseSubstep[] = [
   { keyPrefix: "resolve", label: "Resolve spec sheets per fixture" },
 ];
 
-const LEAN_PIPELINE_PHASES: Array<{
+const LEAN_SPEC_FIND_SUBSTEPS: PhaseSubstep[] = [
+  { keyPrefix: "plan", label: "Plan OEM search queries" },
+  { keyPrefix: "resolve", label: "Find spec sheets per fixture" },
+];
+
+const LEAN_MODEL_CONFIGURE_SUBSTEPS: PhaseSubstep[] = [
+  { keyPrefix: "parse", label: "Parse ordering guides" },
+  { keyPrefix: "resolve", label: "Determine order codes per fixture" },
+];
+
+type LeanPipelinePhaseDef = {
   id: string;
   label: string;
   traceDone: string;
   prefix: string;
   substeps: PhaseSubstep[];
-}> = [
+};
+
+const LEAN_DRAWING_PIPELINE_PHASES: LeanPipelinePhaseDef[] = [
   {
     id: "intake",
     label: "Document intake agent",
@@ -858,23 +899,55 @@ const LEAN_PIPELINE_PHASES: Array<{
   },
 ];
 
+const LEAN_WORKBENCH_PIPELINE_PHASES: LeanPipelinePhaseDef[] = [
+  {
+    id: "intake",
+    label: "Document intake agent",
+    traceDone: "intake",
+    prefix: "intake:",
+    substeps: LEAN_INTAKE_SUBSTEPS,
+  },
+  {
+    id: "spec-find",
+    label: "Spec find agent",
+    traceDone: "spec-find",
+    prefix: "spec-find:",
+    substeps: LEAN_SPEC_FIND_SUBSTEPS,
+  },
+  {
+    id: "model-configure",
+    label: "Model configure agent",
+    traceDone: "model-configure",
+    prefix: "model-configure:",
+    substeps: LEAN_MODEL_CONFIGURE_SUBSTEPS,
+  },
+];
+
+/** @deprecated Use LEAN_DRAWING_PIPELINE_PHASES or LEAN_WORKBENCH_PIPELINE_PHASES */
+const LEAN_PIPELINE_PHASES = LEAN_DRAWING_PIPELINE_PHASES;
+
+function resolveLeanPipelinePhases(mode: "drawing" | "workbench"): LeanPipelinePhaseDef[] {
+  return mode === "workbench" ? LEAN_WORKBENCH_PIPELINE_PHASES : LEAN_DRAWING_PIPELINE_PHASES;
+}
+
 function activeLeanPhaseIndex(
   step: string,
   status: string,
-  completedTraceSteps?: Iterable<string>
+  completedTraceSteps?: Iterable<string>,
+  phases: LeanPipelinePhaseDef[] = LEAN_DRAWING_PIPELINE_PHASES
 ): number {
   if (status === "queued") return -1;
   const s = step.trim();
   if (!s) return 0;
   if (s === "done:ready") {
     const completed = new Set(completedTraceSteps ?? []);
-    for (let i = LEAN_PIPELINE_PHASES.length - 1; i >= 0; i--) {
-      if (completed.has(LEAN_PIPELINE_PHASES[i]!.traceDone)) return i;
+    for (let i = phases.length - 1; i >= 0; i--) {
+      if (completed.has(phases[i]!.traceDone)) return i;
     }
     return -1;
   }
-  for (let i = 0; i < LEAN_PIPELINE_PHASES.length; i++) {
-    if (s.startsWith(LEAN_PIPELINE_PHASES[i]!.prefix)) return i;
+  for (let i = 0; i < phases.length; i++) {
+    if (s.startsWith(phases[i]!.prefix)) return i;
   }
   return -1;
 }
@@ -934,6 +1007,7 @@ function buildLeanSpecSearchThinkingChildren(
     children.push({
       id: "lean_fixture_more",
       label: `+ ${progress.tags.length - maxVisible} more fixtures`,
+      detail: undefined,
       state: "done",
       dimmed: true,
     });
@@ -942,19 +1016,27 @@ function buildLeanSpecSearchThinkingChildren(
   return children;
 }
 
-function buildLeanSpecSearchThinkingStep(
-  step: string,
-  status: string,
-  progress: FixtureScheduleLeanSpecSearchProgress,
-  specSearchDone: boolean
-): ExtractionThinkingStep {
-  const inSpecSearch =
+function buildLeanPerFixtureThinkingStep(input: {
+  phaseId: string;
+  phaseLabel: string;
+  traceDone: string;
+  stepPrefix: string;
+  step: string;
+  status: string;
+  progress: FixtureScheduleLeanSpecSearchProgress;
+  phaseDone: boolean;
+}): ExtractionThinkingStep {
+  const { step, status, progress, phaseDone, stepPrefix, phaseId, phaseLabel, traceDone } =
+    input;
+  const inPhase =
     status === "running" || status === "queued"
-      ? step.startsWith("spec-search:") || activeLeanPhaseIndex(step, status) === 1
+      ? step.startsWith(stepPrefix) ||
+        activeLeanPhaseIndex(step, status, [traceDone]) ===
+          LEAN_WORKBENCH_PIPELINE_PHASES.findIndex((p) => p.id === phaseId)
       : false;
 
   const children =
-    progress.tags.length > 0 && (inSpecSearch || specSearchDone)
+    progress.tags.length > 0 && (inPhase || phaseDone)
       ? buildLeanSpecSearchThinkingChildren(progress, step)
       : undefined;
 
@@ -964,17 +1046,16 @@ function buildLeanSpecSearchThinkingStep(
   }).length;
 
   let state: ExtractionThinkingStepState = "pending";
-  if (specSearchDone) state = "done";
-  else if (inSpecSearch) state = "active";
+  if (phaseDone) state = "done";
+  else if (inPhase) state = "active";
 
   return {
-    id: "spec-search",
-    label: "Spec searcher agent",
+    id: phaseId,
+    label: phaseLabel,
     detail:
       state === "active"
-        ? formatExtractionStepLabel(step) ??
-          `${doneCount}/${progress.total} fixtures searched`
-        : specSearchDone
+        ? formatExtractionStepLabel(step) ?? `${doneCount}/${progress.total} fixtures`
+        : phaseDone
           ? `${doneCount}/${progress.total} fixtures processed`
           : undefined,
     state,
@@ -982,64 +1063,111 @@ function buildLeanSpecSearchThinkingStep(
   };
 }
 
+function buildLeanSpecSearchThinkingStep(
+  step: string,
+  status: string,
+  progress: FixtureScheduleLeanSpecSearchProgress,
+  specSearchDone: boolean
+): ExtractionThinkingStep {
+  return buildLeanPerFixtureThinkingStep({
+    phaseId: "spec-search",
+    phaseLabel: "Spec searcher agent",
+    traceDone: "spec-search",
+    stepPrefix: "spec-search:",
+    step,
+    status,
+    progress,
+    phaseDone: specSearchDone,
+  });
+}
+
 /** Ordered thinking steps for the lean intake + spec-searcher pipeline. */
 export function buildLeanExtractionThinkingSteps(
   step: string | null | undefined,
   status: string | null | undefined,
   completedTraceSteps?: Iterable<string>,
-  leanSpecSearch?: FixtureScheduleLeanSpecSearchProgress | null
+  leanSpecSearch?: FixtureScheduleLeanSpecSearchProgress | null,
+  options?: { pipelineMode?: "drawing" | "workbench" }
 ): ExtractionThinkingStep[] {
   const st = status?.trim() ?? "";
   const s = step?.trim() ?? "";
   const completed = new Set(completedTraceSteps ?? []);
-  const activeIdx = activeLeanPhaseIndex(s, st, completed);
+  const phases = resolveLeanPipelinePhases(options?.pipelineMode ?? "drawing");
+  const activeIdx = activeLeanPhaseIndex(s, st, completed, phases);
 
   if (st === "queued") {
-    return LEAN_PIPELINE_PHASES.map((phase) => ({
+    return phases.map((phase) => ({
       id: phase.id,
       label: phase.label,
       state: "pending" as const,
     }));
   }
 
-  return LEAN_PIPELINE_PHASES.map((phase, index) => {
-    let state: ExtractionThinkingStepState = "pending";
-    const phaseDone =
-      completed.has(phase.traceDone) &&
-      !(st === "running" && s.startsWith(phase.prefix));
-    if (phaseDone) state = "done";
-    else if (activeIdx === index) state = "active";
-    else if (activeIdx > index) state = "done";
+  return phases
+    .map((phase, index) => {
+      let state: ExtractionThinkingStepState = "pending";
+      const phaseDone =
+        completed.has(phase.traceDone) && !(st === "running" && s.startsWith(phase.prefix));
+      if (phaseDone) state = "done";
+      else if (activeIdx === index) state = "active";
+      else if (activeIdx > index) state = "done";
 
-    if (phase.id === "spec-search" && leanSpecSearch?.tags.length) {
-      return buildLeanSpecSearchThinkingStep(
-        s,
-        st,
-        leanSpecSearch,
-        completed.has("spec-search")
-      );
-    }
+      if (phase.id === "spec-search" && leanSpecSearch?.tags.length) {
+        return buildLeanSpecSearchThinkingStep(
+          s,
+          st,
+          leanSpecSearch,
+          completed.has("spec-search")
+        );
+      }
 
-    const children =
-      phase.substeps.length > 0 && (state === "active" || phaseDone)
-        ? buildPhaseSubsteps(s, phase.prefix, phase.substeps, phaseDone)
-        : undefined;
+      if (phase.id === "spec-find" && leanSpecSearch?.tags.length) {
+        return buildLeanPerFixtureThinkingStep({
+          phaseId: "spec-find",
+          phaseLabel: "Spec find agent",
+          traceDone: "spec-find",
+          stepPrefix: "spec-find:",
+          step: s,
+          status: st,
+          progress: leanSpecSearch,
+          phaseDone: completed.has("spec-find"),
+        });
+      }
 
-    return {
-      id: phase.id,
-      label: phase.label,
-      detail:
-        state === "active" ? formatExtractionStepLabel(s) ?? undefined : undefined,
-      state,
-      children,
-    };
-  }).filter((step) => {
-    // After a partial pipeline finish (e.g. extract-only), omit phases that never ran.
-    if (st === "succeeded" && s === "done:ready" && step.state === "pending") {
-      return false;
-    }
-    return true;
-  });
+      if (phase.id === "model-configure" && leanSpecSearch?.tags.length) {
+        return buildLeanPerFixtureThinkingStep({
+          phaseId: "model-configure",
+          phaseLabel: "Model configure agent",
+          traceDone: "model-configure",
+          stepPrefix: "model-configure:",
+          step: s,
+          status: st,
+          progress: leanSpecSearch,
+          phaseDone: completed.has("model-configure"),
+        });
+      }
+
+      const children =
+        phase.substeps.length > 0 && (state === "active" || phaseDone)
+          ? buildPhaseSubsteps(s, phase.prefix, phase.substeps, phaseDone)
+          : undefined;
+
+      return {
+        id: phase.id,
+        label: phase.label,
+        detail:
+          state === "active" ? formatExtractionStepLabel(s) ?? undefined : undefined,
+        state,
+        children,
+      };
+    })
+    .filter((step) => {
+      // After a partial pipeline finish (e.g. extract-only), omit phases that never ran.
+      if (st === "succeeded" && s === "done:ready" && step.state === "pending") {
+        return false;
+      }
+      return true;
+    });
 }
 
 /** Pipeline + manufacturer enrichment as one step list for the loading card. */

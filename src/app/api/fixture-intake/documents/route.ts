@@ -3,7 +3,7 @@ import { listLocalIntakeDocuments } from "@/lib/services/fixture-intake-local/in
 
 export async function GET() {
   if (!isRemoteFixtureIntakeConfigured()) {
-    return Response.json(listLocalIntakeDocuments());
+    return Response.json(await listLocalIntakeDocuments());
   }
   return proxyJson(await fetchFixtureIntake("/documents"));
 }

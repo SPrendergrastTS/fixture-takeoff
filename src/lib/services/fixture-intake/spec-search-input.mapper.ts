@@ -32,7 +32,7 @@ export function mapFixtureSeedToSpecSearchInput(seed: FixtureSeed): SpecSearchIn
     modelNumberCleanGuess: seed.modelNumberCleanGuess ?? undefined,
     description: descriptionFromSeed(seed),
     technicalAttributes: seed.technicalAttributes,
-    contacts: seed.contacts as FixtureContact[],
+    contacts: seed.contacts as unknown as FixtureContact[],
     intakeEvidence: seed.sourceEvidence.map(
       (item): FixtureEvidence => ({
         field: item.fieldName,
@@ -45,6 +45,16 @@ export function mapFixtureSeedToSpecSearchInput(seed: FixtureSeed): SpecSearchIn
         column: item.column ?? undefined,
         evidenceText: item.rawText,
         confidence: 0.8,
+        ...(item.highlight
+          ? {
+              highlight: {
+                x: item.highlight.x,
+                y: item.highlight.y,
+                width: item.highlight.width,
+                height: item.highlight.height,
+              },
+            }
+          : {}),
       })
     ),
     searchHints: seed.searchHints,

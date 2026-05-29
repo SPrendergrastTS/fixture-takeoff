@@ -60,6 +60,31 @@ describe("pdf page highlights", () => {
     expect(highlight!.height).toBeGreaterThan(0.08);
   });
 
+  it("keeps full row width when evidence values are provided for a vertical table row", () => {
+    const items = [
+      { str: "L8", transform: [1, 0, 0, 1, 40, 520], width: 16 },
+      { str: "Diagram", transform: [1, 0, 0, 1, 120, 520], width: 48 },
+      { str: "WE-EF", transform: [1, 0, 0, 1, 420, 520], width: 36 },
+      { str: "139-2512", transform: [1, 0, 0, 1, 500, 520], width: 48 },
+      { str: "L9", transform: [1, 0, 0, 1, 40, 500], width: 16 },
+      { str: "Diagram", transform: [1, 0, 0, 1, 120, 500], width: 48 },
+      { str: "Horus", transform: [1, 0, 0, 1, 420, 500], width: 36 },
+      { str: "CA120DD1WDI", transform: [1, 0, 0, 1, 500, 500], width: 72 },
+      { str: "L10", transform: [1, 0, 0, 1, 40, 480], width: 20 },
+      { str: "Diagram", transform: [1, 0, 0, 1, 120, 480], width: 48 },
+    ];
+
+    const withoutEvidence = computeTagHighlightFromTextItems(items, mockViewport(), "L9")!;
+    const withEvidence = computeTagHighlightFromTextItems(items, mockViewport(), "L9", [
+      "Horus",
+      "CA120DD1WDI",
+    ])!;
+
+    expect(withoutEvidence.width).toBeGreaterThan(0.45);
+    expect(withEvidence.width).toBeCloseTo(withoutEvidence.width, 2);
+    expect(withEvidence.x).toBeCloseTo(withoutEvidence.x, 2);
+  });
+
   it("highlights a BPR card column instead of a horizontal row band", () => {
     const items = [
       { str: "Ref.", transform: [1, 0, 0, 1, 40, 700], width: 24 },

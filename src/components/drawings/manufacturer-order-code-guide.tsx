@@ -37,11 +37,11 @@ export function ManufacturerOrderCodeGuide({
       )}
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
           Order code
         </p>
         {pct != null ? (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             {pct}% confirmed
             {breakdown.unknownCount > 0 ? ` · ${breakdown.unknownCount} open` : ""}
           </p>
@@ -52,13 +52,13 @@ export function ManufacturerOrderCodeGuide({
         <table className="w-full min-w-[28rem] text-left text-xs">
           <thead>
             <tr className="border-b border-border/60 bg-background/40">
-              <th className="px-2 py-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+              <th className="px-2 py-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Spec sheet key
               </th>
-              <th className="px-2 py-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+              <th className="px-2 py-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Schedule value
               </th>
-              <th className="px-2 py-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+              <th className="px-2 py-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Spec sheet value
               </th>
             </tr>

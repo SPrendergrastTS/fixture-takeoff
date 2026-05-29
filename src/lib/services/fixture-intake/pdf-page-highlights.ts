@@ -355,7 +355,13 @@ function fragmentsMatchingNeedles(
   for (const fragment of fragments) {
     const hay = normalizeMatchText(fragment.str);
     if (!hay) continue;
-    if (needles.some((needle) => hay.includes(needle) || needle.includes(hay))) {
+    if (
+      needles.some((needle) => {
+        if (needle.length < 2) return hay === needle;
+        if (hay.includes(needle)) return true;
+        return needle.length >= 4 && hay.length >= 4 && needle.includes(hay);
+      })
+    ) {
       if (!seen.has(fragment)) {
         seen.add(fragment);
         matched.push(fragment);
@@ -429,7 +435,10 @@ function verticalRowRegionForTag(
   const columnTags = anchors
     .filter((peer) => Math.abs(peer.x - anchor.x) <= X_COLUMN_TOLERANCE)
     .sort((a, b) => b.y - a.y);
-  const idx = columnTags.findIndex((peer) => peer.tag === anchor.tag && peer.y === anchor.y);
+  const idx = columnTags.findIndex(
+    (peer) =>
+      peer.tag === anchor.tag && Math.abs(peer.y - anchor.y) <= REF_ROW_Y_TOLERANCE
+  );
   const activeIdx = idx >= 0 ? idx : columnTags.findIndex((peer) => peer.tag === anchor.tag);
   const { pdfTop, pdfBottom } = rowBandBoundsForVerticalTagColumn(
     anchor,
@@ -465,14 +474,27 @@ function expandToLinePeers(
 ): TextFragment[] {
   if (seeds.length === 0) return regionFragments;
 
-  const seedLineKeys = new Set(seeds.map((fragment) => Math.round(fragment.y / Y_TOLERANCE)));
   const selected = new Map<string, TextFragment>();
+  for (const seed of seeds) {
+    selected.set(`${seed.x}:${seed.y}:${seed.str}`, seed);
+  }
 
-  for (const fragment of regionFragments) {
-    const lineKey = Math.round(fragment.y / Y_TOLERANCE);
-    const fragmentKey = `${fragment.x}:${fragment.y}:${fragment.str}`;
-    if (seedLineKeys.has(lineKey)) {
-      selected.set(fragmentKey, fragment);
+  const seedsByLine = new Map<number, TextFragment[]>();
+  for (const seed of seeds) {
+    const lineKey = Math.round(seed.y / Y_TOLERANCE);
+    const line = seedsByLine.get(lineKey) ?? [];
+    line.push(seed);
+    seedsByLine.set(lineKey, line);
+  }
+
+  for (const [lineKey, lineSeeds] of seedsByLine) {
+    const minX = Math.min(...lineSeeds.map((fragment) => fragment.x)) - 8;
+    const maxX = Math.max(...lineSeeds.map((fragment) => fragment.x + fragment.width)) + 8;
+    for (const fragment of regionFragments) {
+      if (Math.round(fragment.y / Y_TOLERANCE) !== lineKey) continue;
+      if (fragment.x + fragment.width >= minX && fragment.x <= maxX) {
+        selected.set(`${fragment.x}:${fragment.y}:${fragment.str}`, fragment);
+      }
     }
   }
 
@@ -504,11 +526,41 @@ function selectHighlightFragments(
     return regionFragments;
   }
 
+  if (layout === "vertical_table") {
+    return regionFragments;
+  }
+
   if (layout === "fixture_columns") {
     return fieldMatches;
   }
 
-  return expandToLinePeers(fieldMatches, regionFragments);
+  const tagFragment = regionFragments.find(
+    (fragment) => normalizeMatchText(fragment.str) === normalizeMatchText(tag)
+  );
+  const seeds = tagFragment ? [...fieldMatches, tagFragment] : fieldMatches;
+  return expandToLinePeers(seeds, regionFragments);
+}
+
+function clipFixtureColumnFragmentsToCard(
+  fragments: TextFragment[],
+  anchor: TagAnchor
+): TextFragment[] {
+  if (fragments.length === 0) return fragments;
+
+  const columnBody = fragments.filter((fragment) => Math.abs(fragment.y - anchor.y) > 6);
+  if (columnBody.length === 0) {
+    return fragments.filter((fragment) => Math.abs(fragment.y - anchor.y) <= 12);
+  }
+
+  const minY = Math.min(...columnBody.map((fragment) => fragment.y));
+  const maxY = Math.max(...columnBody.map((fragment) => fragment.y));
+  const pad = 6;
+  const pdfTop = Math.max(maxY, anchor.y) + pad;
+  const pdfBottom = Math.min(minY, anchor.y) - pad;
+
+  return fragments.filter(
+    (fragment) => fragment.y <= pdfTop && fragment.y >= pdfBottom
+  );
 }
 
 function highlightFromRegionFragments(
@@ -517,6 +569,7 @@ function highlightFromRegionFragments(
   needles: string[],
   tag: string,
   evidenceValues: string[],
+  layout: HighlightLayout,
   rowBand?: { pdfTop: number; pdfBottom: number }
 ): NormalizedHighlight | null {
   if (regionFragments.length === 0) return null;
@@ -526,17 +579,21 @@ function highlightFromRegionFragments(
     needles,
     tag,
     evidenceValues,
-    "vertical_table"
+    layout
   );
   if (targetFragments.length === 0) return null;
 
+  const targetBounds = pdfBoundsFromFragments(targetFragments);
+  if (!targetBounds) return null;
+
   if (rowBand) {
-    const bounds = pdfBoundsFromFragments(regionFragments);
-    if (!bounds) return null;
+    const regionBounds = pdfBoundsFromFragments(regionFragments);
+    if (!regionBounds) return null;
+
     return highlightFromPdfRect(
       viewport,
-      bounds.pdfLeft,
-      bounds.pdfRight,
+      regionBounds.pdfLeft,
+      regionBounds.pdfRight,
       rowBand.pdfBottom,
       rowBand.pdfTop,
       3
@@ -588,7 +645,10 @@ function highlightFixtureColumn(
 ): NormalizedHighlight {
   const refRow = refRowTagAnchors(anchor, anchors);
   const { pdfLeft, pdfRight } = columnXBoundsForRefRowTag(anchor, refRow);
-  const columnFragments = fragmentsInColumnBand(allFragments(lines), pdfLeft, pdfRight);
+  const columnFragments = clipFixtureColumnFragmentsToCard(
+    fragmentsInColumnBand(allFragments(lines), pdfLeft, pdfRight),
+    anchor
+  );
   const targetFragments = selectHighlightFragments(
     columnFragments,
     needles,
@@ -630,6 +690,7 @@ function highlightVerticalTableRow(
     needles,
     tag,
     evidenceValues,
+    "vertical_table",
     { pdfTop, pdfBottom }
   )!;
 }
@@ -644,7 +705,10 @@ function highlightFieldInFixtureColumn(
 ): NormalizedHighlight | null {
   const refRow = refRowTagAnchors(anchor, anchors);
   const { pdfLeft, pdfRight } = columnXBoundsForRefRowTag(anchor, refRow);
-  const columnFragments = fragmentsInColumnBand(allFragments(lines), pdfLeft, pdfRight);
+  const columnFragments = clipFixtureColumnFragmentsToCard(
+    fragmentsInColumnBand(allFragments(lines), pdfLeft, pdfRight),
+    anchor
+  );
   const matched = matchFieldFragments(columnFragments, needles, tag);
   if (matched.length === 0) return null;
   return highlightFromFragmentBounds(viewport, matched, 2);
@@ -846,7 +910,7 @@ export async function buildEvidenceHighlightCache(
   return cache;
 }
 
-function lookupCacheKey(lookup: {
+export function lookupCacheKey(lookup: {
   pageNumber: number;
   tag: string;
   evidenceValues?: string[];

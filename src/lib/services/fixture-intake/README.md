@@ -1,6 +1,16 @@
 # Fixture Document Intake Agent
 
-Deterministic backend module that ingests uploaded construction/project files and produces an evidence-backed **fixture seed package** for the Spec Searcher Agent.
+Vision-first backend module that ingests uploaded construction/project files and produces an evidence-backed **fixture seed package** for downstream agents.
+
+## Three-agent workbench flow
+
+| Agent | Trigger | Service |
+|-------|---------|---------|
+| **1 — Extract** | Auto on upload | `runFixtureDocumentIntake` |
+| **2 — Spec find** | User button (all / selected / row) | `runSpecFinder` via `/api/fixture-intake/spec-find/run` |
+| **3 — Model configure** | User button after spec find | `runModelConfigurer` via `/api/fixture-intake/model-configure/run` |
+
+Drawing review (`leanFixturePipeline`) still runs Agent 2+3 as a composite via `runSpecSearcher`.
 
 ## Purpose
 
@@ -8,9 +18,10 @@ Users upload messy project files: lighting/fixture schedules, RCPs, quotes, subm
 
 1. Classifies each file
 2. Extracts text/tables from PDF and CSV/TSV (Excel stub)
-3. Detects fixture candidates
-4. Validates and flags conflicts
-5. Emits a structured handoff package with search hints
+3. **Vision-reads** fixture zones when OpenAI is configured (`intake-vision-pipeline.ts`)
+4. Falls back to deterministic table parsing
+5. Validates and flags conflicts
+6. Emits a structured handoff package with search hints
 
 ## Location
 
@@ -60,24 +71,24 @@ const pkg = await runFixtureDocumentIntake({
 
 ## Current limitations
 
-- No OCR/vision yet (`ocrPending` flag on PDF units)
+- Excel `.xlsx` parser not wired (export CSV or add Excel parser hook)
+- Vision intake requires `OPENAI_API_KEY` and a readable PDF text layer for zone anchoring
 - RCP tag counting is stubbed (tags from page text only)
-- XLSX parser not wired (see `excel-extractor.ts`)
-- LLM hooks reserved for: ambiguous classification, messy column mapping, review summaries
 
 ## Future work
 
-- OCR + vision crops for symbols/sketches
+- OCR for scanned PDFs without text layers
 - Drawing tag counting on RCP pages
 - SheetJS/ExcelJS adapter for `.xlsx`
-- LLM column mapper behind explicit interface
 
 ## Downstream contract
 
-Spec Searcher consumes `FixtureHandoffPackage.fixtures` — especially:
+**Spec find agent** consumes `FixtureHandoffPackage.fixtures` mapped to `SpecSearchInput`:
 
 - `manufacturerRaw` / `manufacturerNormalized`
 - `modelNumberRaw` / `modelNumberCleanGuess`
 - `searchHints`
 - `evidence`
 - `manufacturerDomainHints` (package level)
+
+**Model configure agent** consumes `SpecFindResult` + the same seed fields.

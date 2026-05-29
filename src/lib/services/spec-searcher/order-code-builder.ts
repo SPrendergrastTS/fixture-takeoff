@@ -7,6 +7,14 @@ export function resolveSpecSheetDisplayUrl(url: string | null | undefined): stri
   return normalizeManufacturerCatalogUrl(url) ?? url.trim();
 }
 
+/** Browser-open URL — proxies OEM PDFs through our download API when direct links 403/WAF. */
+export function specSheetOpenUrl(url: string | null | undefined): string | null {
+  const display = resolveSpecSheetDisplayUrl(url);
+  if (!display) return null;
+  if (display.startsWith("/api/")) return display;
+  return `/api/fixture-intake/spec-sheet-download?url=${encodeURIComponent(display)}`;
+}
+
 export type OrderCodeBuilderSegment = {
   name: string;
   position: number;
@@ -196,7 +204,7 @@ export function oemEvidencePreview(result: ResolvedFixture): OemEvidencePreview 
         previewPage === "auto"
           ? "Spec sheet ordering guide"
           : `Spec sheet ordering guide · page ${previewPage}`,
-      fullDocumentUrl: specSheetUrl,
+      fullDocumentUrl: specSheetOpenUrl(specSheetUrl) ?? specSheetUrl,
       fullDocumentLabel: "Open full document",
     };
   }

@@ -2,10 +2,12 @@ import { NextResponse } from "next/server";
 
 import { findBestOrderingGuidePreviewTarget } from "@/lib/services/fixtureManufacturerOrderingGuideCrop.service";
 import { fetchDocumentWithCap, normalizeWeEfSpecSheetPdfUrl, safeHttpsUrl } from "@/lib/services/fixtureManufacturerWeb.service";
+import { hasUsableSpecSheetText } from "@/lib/services/spec-searcher/spec-sheet-identity";
 import {
   renderPdfPageFromBytes,
   renderPdfPageRegionFromBytes,
 } from "@/lib/services/fixtureScheduleAgent/pdfPageRender.service";
+import { extractTextFromPdfBytes } from "@/lib/services/fixtureSchedulePdf.service";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -43,6 +45,21 @@ export async function GET(req: Request) {
     }
 
     const bytes = Uint8Array.from(fetched.kind === "pdf" ? fetched.bytes : []);
+    const pdfText = await extractTextFromPdfBytes(bytes);
+    if (
+      !hasUsableSpecSheetText({
+        fetchStatus: "ok",
+        mimeType: "application/pdf",
+        pdfText,
+        text: pdfText,
+      })
+    ) {
+      return NextResponse.json(
+        { error: "Spec sheet PDF has no readable ordering content." },
+        { status: 422 }
+      );
+    }
+
     let png: Uint8Array;
     let resolvedPage = pageNumber ?? 1;
 

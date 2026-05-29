@@ -19,9 +19,14 @@ import type { Browser, BrowserContext, Page } from "playwright";
 
 import { isHeadlessPreviewConfigured, isHeadlessRescueConfigured } from "@/lib/env";
 import {
+  ledLinearConfiguratorPageUrlGuesses,
+} from "@/lib/services/spec-searcher/fixture-intake-context";
+import {
   detectBotBlockProvider,
   hostnameFromUrl,
   isAllowedManufacturerHost,
+  isLedLinearConfiguratorSpecUrl,
+  isLikelySpecDocumentUrl,
   isPdfBuffer,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 
@@ -170,6 +175,7 @@ function scoreSpecText(text: string, url = ""): number {
   const lowerUrl = url.toLowerCase();
   if (NEGATIVE_SPEC_URL_REGEX.test(lowerUrl)) score -= 50;
   if (/lp-ms|4531|4532|lp-sb/.test(lowerUrl)) score += 25;
+  if (/tx_led_product.*datasheet/i.test(lowerUrl)) score += 30;
   if (/\.pdf(?:\?|#|$)/i.test(lowerUrl)) score += 3;
   return score;
 }
@@ -281,6 +287,75 @@ async function collectSpecLinks(
   return candidates;
 }
 
+async function collectLedLinearDatasheetLinks(
+  page: Page,
+  allowedDomains: ReadonlyArray<string>
+): Promise<HeadlessSpecCandidate[]> {
+  const host = hostnameFromUrl(page.url());
+  if (host !== "led-linear.com" && !host?.endsWith(".led-linear.com")) return [];
+
+  const raw = await page.evaluate(() =>
+    Array.from(
+      document.querySelectorAll<HTMLAnchorElement>(
+        'a[href*="tx_led_product"], a[href*="actions%5D%5B0%5D=datasheet"]'
+      )
+    ).map((a) => a.href)
+  );
+
+  const candidates: HeadlessSpecCandidate[] = [];
+  const seen = new Set<string>();
+  for (const href of raw) {
+    if (!href || seen.has(href)) continue;
+    if (!isLedLinearConfiguratorSpecUrl(href)) continue;
+    const h = hostnameFromUrl(href);
+    if (!h || (allowedDomains.length > 0 && !isAllowedManufacturerHost(h, allowedDomains))) {
+      continue;
+    }
+    seen.add(href);
+    candidates.push({ url: href, label: "Spec sheet (LED Linear configurator)", source: "anchor" });
+  }
+  candidates.sort(
+    (a, b) => scoreSpecText(b.label, b.url) - scoreSpecText(a.label, a.url)
+  );
+  return candidates;
+}
+
+function isLedLinearHost(url: string): boolean {
+  const host = hostnameFromUrl(url);
+  return host === "led-linear.com" || !!host?.endsWith(".led-linear.com");
+}
+
+async function openLedLinearConfiguratorPage(
+  page: Page,
+  productPageUrl: string,
+  scheduleModel?: string | null
+): Promise<string | null> {
+  const guesses = ledLinearConfiguratorPageUrlGuesses(null, scheduleModel);
+  const familyMatch = productPageUrl.match(/\/products\/([^/?#]+)/i);
+  const family = familyMatch?.[1];
+  const targets = guesses.filter((url) => !family || url.includes(`/products/${family}/`));
+  for (const target of targets.length > 0 ? targets : guesses) {
+    try {
+      await page.goto(target.replace(/#.*$/, ""), {
+        waitUntil: "domcontentloaded",
+        timeout: HEADLESS_PAGE_LOAD_TIMEOUT_MS,
+      });
+      await page.waitForTimeout(1_500);
+      try {
+        await page.locator('a[href="#downloads"]').first().click({ timeout: 2_000 });
+        await page.waitForTimeout(800);
+      } catch {
+        /* hash nav optional */
+      }
+      const links = await collectLedLinearDatasheetLinks(page, ["led-linear.com"]);
+      if (links.length > 0) return links[0]!.url;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 /**
  * Click each spec-shaped element. Modern manufacturer SPAs typically render
  * Downloads as styled rows where the label ("Data sheet") is a `<div>` and
@@ -320,12 +395,16 @@ async function clickAndCapturePdfUrl(
   let pdfFromResponse: string | null = null;
   const onResponse = (resp: { headers(): Record<string, string>; url(): string }): void => {
     try {
+      const u = resp.url();
       const ct = (resp.headers()["content-type"] || "").toLowerCase();
-      if (ct.includes("application/pdf")) {
-        const u = resp.url();
+      if (ct.includes("application/pdf") || ct.includes("application/x-download")) {
         if (recordCandidate(u, "(network response application/pdf)")) {
           pdfFromResponse = u;
         }
+        return;
+      }
+      if (isLedLinearConfiguratorSpecUrl(u) && recordCandidate(u, "(LED Linear configurator datasheet)")) {
+        pdfFromResponse = u;
       }
     } catch {
       /* response inspection best-effort */
@@ -398,7 +477,11 @@ async function clickAndCapturePdfUrl(
       }
       if (popup) {
         const u = popup.url();
-        if (recordCandidate(u, t) && /\.pdf(?:\?|#|$)/i.test(u) && !pdfFromResponse) {
+        if (
+          recordCandidate(u, t) &&
+          (/\.pdf(?:\?|#|$)/i.test(u) || isLedLinearConfiguratorSpecUrl(u)) &&
+          !pdfFromResponse
+        ) {
           pdfFromResponse = u;
         }
         try {
@@ -479,6 +562,30 @@ async function browseProductPageInContext(
     }
 
     await dismissCookieBanner(page);
+
+    if (isLedLinearHost(input.url)) {
+      const ledLinearUrl = await openLedLinearConfiguratorPage(page, input.url, null);
+      if (ledLinearUrl) {
+        return {
+          pdfUrl: ledLinearUrl,
+          candidates: [{ url: ledLinearUrl, label: "Spec sheet (LED Linear configurator)", source: "anchor" }],
+          pageLoaded: true,
+          reason: "LED Linear configurator datasheet URL from Downloads tab.",
+        };
+      }
+    }
+
+    await openDownloadsSection(page);
+
+    const ledLinearLinks = await collectLedLinearDatasheetLinks(page, input.allowedDomains);
+    if (ledLinearLinks.length > 0) {
+      return {
+        pdfUrl: ledLinearLinks[0]!.url,
+        candidates: ledLinearLinks,
+        pageLoaded: true,
+        reason: "LED Linear configurator datasheet anchor on page.",
+      };
+    }
 
     const anchorCandidates = await collectSpecLinks(page, input.allowedDomains);
 
@@ -605,8 +712,7 @@ function manufacturerSiteOrigin(url: string): string {
 }
 
 function isLikelyDirectSpecPdfUrl(url: string): boolean {
-  const lower = url.toLowerCase();
-  return lower.includes("/getasset/") || /\.pdf(?:\?|#|$)/i.test(lower);
+  return isLikelySpecDocumentUrl(url);
 }
 
 async function warmManufacturerSession(page: Page, origin: string): Promise<void> {
@@ -625,12 +731,14 @@ async function warmManufacturerSession(page: Page, origin: string): Promise<void
 
 async function openDownloadsSection(page: Page): Promise<boolean> {
   for (const sel of [
+    'a[href="#downloads"]',
+    'a:has-text("Downloads")',
+    'nav a:has-text("Downloads")',
+    "text=DOWNLOADS",
     "#specSheet",
     'button:has-text("Spec Sheets")',
     "text=Spec Sheets",
     'button:has-text("Downloads")',
-    'a:has-text("Downloads")',
-    'nav a:has-text("Downloads")',
     'a[href*="/downloads"]',
   ]) {
     try {
@@ -686,14 +794,17 @@ async function pickBestSpecCandidate(
   allowedDomains: readonly string[]
 ): Promise<HeadlessSpecCandidate | null> {
   const links = await collectSpecLinks(page, allowedDomains);
-  if (links.length === 0) return null;
-  const pdfLinks = links.filter(
+  const ledLinearLinks = await collectLedLinearDatasheetLinks(page, allowedDomains);
+  const merged = [...ledLinearLinks, ...links];
+  if (merged.length === 0) return null;
+  const pdfLinks = merged.filter(
     (link) =>
       /\.pdf(?:\?|#|$)/i.test(link.url) ||
       /\/downloads\/specs\//i.test(link.url) ||
-      /\/getasset\//i.test(link.url)
+      /\/getasset\//i.test(link.url) ||
+      isLedLinearConfiguratorSpecUrl(link.url)
   );
-  const ranked = (pdfLinks.length > 0 ? pdfLinks : links).sort(
+  const ranked = (pdfLinks.length > 0 ? pdfLinks : merged).sort(
     (a, b) => scoreSpecText(b.label, b.url) - scoreSpecText(a.label, a.url)
   );
   return ranked[0] ?? null;
@@ -713,6 +824,7 @@ export type HeadlessPreviewEvidence = {
 export async function discoverEvidenceViaHeadlessPreview(input: {
   url: string;
   allowedDomains?: readonly string[];
+  scheduleModel?: string | null;
 }): Promise<HeadlessPreviewEvidence | null> {
   if (!isHeadlessPreviewEnabled()) return null;
 
@@ -761,6 +873,32 @@ export async function discoverEvidenceViaHeadlessPreview(input: {
     await dismissCookieBanner(page);
     await navigateOffListingPage(page);
 
+    if (isLedLinearHost(input.url)) {
+      const ledLinearUrl = await openLedLinearConfiguratorPage(
+        page,
+        input.url,
+        input.scheduleModel
+      );
+      if (ledLinearUrl) {
+        const pdfBytes = await readPdfBytesInBrowserPage(page, ledLinearUrl);
+        if (pdfBytes && pdfBytes.length <= MAX_HEADLESS_PDF_BYTES) {
+          return {
+            kind: "spec_pdf",
+            pdfBytes,
+            pdfUrl: ledLinearUrl,
+            notes: "LED Linear configurator datasheet URL (headless).",
+          };
+        }
+        if (isLedLinearConfiguratorSpecUrl(ledLinearUrl)) {
+          return {
+            kind: "spec_pdf",
+            pdfUrl: ledLinearUrl,
+            notes: "LED Linear configurator datasheet URL captured; PDF verify deferred to fetch.",
+          };
+        }
+      }
+    }
+
     let candidate = await pickBestSpecCandidate(page, allowedDomains);
     if (!candidate) {
       await openDownloadsSection(page);
@@ -789,6 +927,13 @@ export async function discoverEvidenceViaHeadlessPreview(input: {
           pdfBytes,
           pdfUrl: candidate.url,
           notes: `Found via headless Downloads scan: ${candidate.label}`,
+        };
+      }
+      if (isLedLinearConfiguratorSpecUrl(candidate.url)) {
+        return {
+          kind: "spec_pdf",
+          pdfUrl: candidate.url,
+          notes: `LED Linear configurator URL via Downloads scan: ${candidate.label}`,
         };
       }
     }
