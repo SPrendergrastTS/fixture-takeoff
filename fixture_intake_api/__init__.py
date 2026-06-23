@@ -1,2 +1,0 @@
-"""Fixture intelligence intake API."""
-

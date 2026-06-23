@@ -40,6 +40,15 @@ describe("classifyObservation", () => {
     expect(b?.key).toBe("IP");
   });
 
+  it("keeps CRI/rendering labels as a CRI extra column, not remarks", () => {
+    const classified = classifyObservation(
+      { label: "Colour rendering (CRI)", value: "90" },
+      "L1"
+    );
+    expect(classified?.key).toBe("CRI");
+    expect(classified?.kind).toBe("extra");
+  });
+
   it("never classifies into locked required-field columns (tag/productName/model)", () => {
     expect(classifyObservation({ label: "TYPE", value: "L1" }, "L1")).toBeNull();
     expect(

@@ -175,7 +175,7 @@ export { detectFixtureZones, extractZoneText, validateZoneCoverage, joinMultiPag
 export function assertOpenAiConfigured(): void {
   if (!isOpenAiConfigured()) {
     throw new Error(
-      "OPENAI_API_KEY is required for the fixture schedule agent. Configure the key to run extraction."
+      "An OpenAI key is required for the fixture schedule agent. Configure Azure Key Vault to run extraction."
     );
   }
 }

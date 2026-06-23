@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { chatCompletionJson } from "@/lib/services/openAiChat";
 import { catalogDocumentGroundsFixture } from "@/lib/services/fixtureManufacturerCatalogGrounding.service";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import {
   catalogModelsFuzzyEquivalent,
   isManufacturerConfiguratorUrl,
@@ -183,7 +184,8 @@ export async function resolveManufacturerModelFromDocument(
     const parsed = manufacturerModelResolutionResultSchema.safeParse(raw);
     if (!parsed.success) return null;
     return parsed.data;
-  } catch {
+  } catch (error) {
+    rethrowIfKeyVaultSecretError(error);
     return null;
   }
 }

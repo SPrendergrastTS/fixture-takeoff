@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { getCachedPreviewBytes } from "@/lib/fixture-intake/preview-response-cache";
 import { renderProductPagePreviewPng } from "@/lib/services/fixture-intake/product-page-preview.service";
 import { safeHttpsUrl } from "@/lib/services/fixtureManufacturerWeb.service";
 
@@ -18,16 +19,23 @@ export async function GET(req: Request) {
   }
 
   try {
-    const png = await renderProductPagePreviewPng({
-      url: safe,
-      size: size === "large" ? "large" : "default",
-    });
+    const preview = await getCachedPreviewBytes(
+      "fixture-intake:product-page-preview",
+      url.searchParams.toString(),
+      () =>
+        renderProductPagePreviewPng({
+          url: safe,
+          size: size === "large" ? "large" : "default",
+        }),
+      { maxEntries: 48 }
+    );
 
-    return new NextResponse(new Uint8Array(png), {
+    return new NextResponse(new Uint8Array(preview.bytes), {
       status: 200,
       headers: {
         "Content-Type": "image/png",
         "Cache-Control": "private, max-age=3600",
+        "X-Preview-Cache": preview.cacheStatus,
       },
     });
   } catch (error) {

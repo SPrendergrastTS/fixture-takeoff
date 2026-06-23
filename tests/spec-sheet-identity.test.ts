@@ -80,6 +80,36 @@ FINISH
     ).toBe(true);
   });
 
+  it("accepts a full spec sheet that includes an accessories section", () => {
+    const fullSpec = `Specification Sheet Lumenfacade Max Continuous Run
+LFM-CR
+WHITE AND STATIC COLORS
+Project Name Qty
+Type Catalog / Part Number
+Photometric Summary
+The Lumenfacade Max Continuous Run supplies clean white light.
+Optical Accessories
+LV: Radial Louver
+VS: Visor
+SH: Shield`;
+
+    expect(
+      isSupplementaryAccessorySpecSheet(
+        fullSpec,
+        "https://storage.googleapis.com/lumenpulse-medias/prod/document/products-5547-specsheet-fullspecsheet-na-en-imperial.pdf"
+      )
+    ).toBe(false);
+    expect(
+      specSheetMatchesScheduleFixture({
+        scheduleModel: "LFM-CR",
+        productName: "Lumenfacade Max Continuous Run",
+        specText: fullSpec,
+        specUrl:
+          "https://storage.googleapis.com/lumenpulse-medias/prod/document/products-5547-specsheet-fullspecsheet-na-en-imperial.pdf",
+      })
+    ).toBe(true);
+  });
+
   it("rejects FLC230 family sheet for FLC220 / 139-2512 schedule", () => {
     const flc230Spec = `FLC230 LED GOBO PROJECTOR
 139-2987_us FLC230 LED GOBO PROJECTOR
@@ -227,7 +257,7 @@ CABLE TYPE
       "LEDSTAR Mini spotlight",
       "4531 0 00 1 0 - 927 70"
     );
-    expect(ranked[0]).toMatch(/453100010927|lp-ms-12/);
+    expect(ranked[0]).toMatch(/4531000|453100010927|lp-ms-12/);
     expect(scoreLightProjectsSpecUrlForSchedule(ranked[0]!, "4531 0 00 1 0 - 927 70")).toBeGreaterThan(
       scoreLightProjectsSpecUrlForSchedule(
         "https://designlightprojects.co.uk/downloads/specs/LEDStar1_Spot-.pdf",

@@ -1,6 +1,7 @@
 import { lookupKnownManufacturerDomain } from "@/lib/services/fixtureManufacturerWeb.service";
 import type {
   DocumentClassification,
+  ExtractedDocumentFileContext,
   FixtureCandidate,
   FixtureContact,
   FixtureHandoffPackage,
@@ -9,6 +10,7 @@ import type {
 export function buildFixtureHandoffPackage(input: {
   projectId?: string;
   sourceDocuments: DocumentClassification[];
+  extractedFileContexts?: ExtractedDocumentFileContext[];
   fixtures: FixtureCandidate[];
   globalContacts: FixtureContact[];
   warnings: string[];
@@ -25,6 +27,7 @@ export function buildFixtureHandoffPackage(input: {
   return {
     projectId: input.projectId,
     sourceDocuments: input.sourceDocuments,
+    extractedFileContexts: input.extractedFileContexts ?? [],
     fixtures,
     globalContacts: input.globalContacts,
     manufacturerDomainHints,

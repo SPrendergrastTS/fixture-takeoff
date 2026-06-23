@@ -63,7 +63,11 @@ export function snapshotManufacturerVerification(
   const confOk = enrichment.confidence >= MANUFACTURER_ENRICH_MIN_CONFIDENCE;
   const confRelaxed =
     enrichment.confidence >= 0.55 &&
-    hasFilledFieldValues(enrichment.filledFields, enrichment.filledExtraFields) &&
+    hasFilledFieldValues(
+      enrichment.filledFields,
+      enrichment.filledExtraFields,
+      enrichment.oemAdditionalFields
+    ) &&
     hasPrimary;
 
   return {

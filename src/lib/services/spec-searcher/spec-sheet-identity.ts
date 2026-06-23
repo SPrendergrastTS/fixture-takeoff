@@ -14,10 +14,17 @@ import { sanitizeFixtureIdentifier } from "@/schemas/fixtureSchedule";
 import type { FetchedSource } from "@/lib/services/spec-searcher/types";
 
 type SpecSheetIdentityInput = {
-  scheduleModel: string;
+  scheduleModel: string | null | undefined;
   productName?: string | null;
-  specText: string;
+  specText: string | null | undefined;
   specUrl?: string | null;
+};
+
+type SafeSpecSheetIdentityInput = {
+  scheduleModel: string;
+  productName: string;
+  specText: string;
+  specUrl: string;
 };
 
 /** Accessory / supplementary PDFs (cowls, mount tubes) — not fixture ordering guides. */
@@ -30,6 +37,19 @@ const ACCESSORY_ONLY_BODY_HINT =
 const LUMINAIRE_FAMILY = /\b(FLC\d{3}|FRC\d{3}|FPL\d{3}|FTB\d{3}|FSC\d{3}|FMC\d{3})\b/i;
 const LUMINAIRE_FAMILY_RE = /\b(FLC\d{3}|FRC\d{3}|FPL\d{3}|FTB\d{3}|FSC\d{3}|FMC\d{3})\b/gi;
 const WEEF_CATALOG_RE = /\b(\d{3}-\d{4}(?:_us)?)\b/gi;
+
+function safeString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function safeIdentityInput(input: SpecSheetIdentityInput): SafeSpecSheetIdentityInput {
+  return {
+    scheduleModel: safeString(input.scheduleModel),
+    productName: typeof input.productName === "string" ? input.productName : "",
+    specText: safeString(input.specText),
+    specUrl: typeof input.specUrl === "string" ? input.specUrl : "",
+  };
+}
 
 function luminaireFamilyTokens(...sources: Array<string | null | undefined>): Set<string> {
   const families = new Set<string>();
@@ -72,25 +92,26 @@ function isWeEfFamilySpecSheet(specText: string): boolean {
 
 /** Reject WE-EF / luminaire family sheets for a different product line (FLC230 vs FLC220). */
 export function isSiblingLuminaireFamilySpecSheet(input: SpecSheetIdentityInput): boolean {
-  const specText = input.specText.trim();
+  const safeInput = safeIdentityInput(input);
+  const specText = safeInput.specText.trim();
   if (!specText) return false;
 
   const scheduleFamilies = luminaireFamilyTokens(
-    input.productName,
-    input.scheduleModel,
-    input.productName ? "" : input.scheduleModel
+    safeInput.productName,
+    safeInput.scheduleModel,
+    safeInput.productName ? "" : safeInput.scheduleModel
   );
   const primarySpecFamily = primaryLuminaireFamilyFromSpec(specText);
   if (scheduleFamilies.size > 0 && primarySpecFamily && !scheduleFamilies.has(primarySpecFamily)) {
     return true;
   }
 
-  const scheduleCatalogs = weEfCatalogNumbers(input.scheduleModel);
+  const scheduleCatalogs = weEfCatalogNumbers(safeInput.scheduleModel);
   if (scheduleCatalogs.length === 0 || !isWeEfFamilySpecSheet(specText)) {
     return false;
   }
 
-  if (isExactCatalogOnManufacturerDocument(input.scheduleModel, specText)) {
+  if (isExactCatalogOnManufacturerDocument(safeInput.scheduleModel, specText)) {
     return false;
   }
 
@@ -135,6 +156,7 @@ export function isSupplementaryAccessorySpecSheet(text: string, url?: string | n
   if (ACCESSORY_SPEC_URL_HINT.test(lowerUrl)) return true;
 
   const head = text.slice(0, 4000);
+  if (/fullspecsheet/i.test(lowerUrl) && /\bSpecification\s+Sheet\b/i.test(head)) return false;
   if (isWeEfFamilySpecSheet(text)) return false;
   if (!ACCESSORY_ONLY_BODY_HINT.test(head)) return false;
 
@@ -192,6 +214,10 @@ function catalogModelMatchesSpec(
   const hay = `${specText} ${specUrl ?? ""}`.toLowerCase();
   const dashForm = scheduleModel.replace(/\s+/g, "").toLowerCase();
   if (dashForm.length >= 5 && hay.includes(dashForm)) return true;
+  const weEfCatalogs = extractWeEfCatalogCodes(scheduleModel);
+  if (weEfCatalogs.length > 0) {
+    return weEfCatalogs.some((catalog) => weEfCatalogInSpecText(catalog, specText));
+  }
   if (hay.includes(compact.toLowerCase().slice(0, Math.min(10, compact.length)))) return true;
   if (
     productName &&
@@ -206,59 +232,61 @@ function catalogModelMatchesSpec(
 
 /** True when fetched spec text/URL plausibly documents this schedule fixture (not a sibling SKU). */
 export function specSheetMatchesScheduleFixture(input: SpecSheetIdentityInput): boolean {
-  const scheduleModel = input.scheduleModel.trim();
-  const specText = input.specText.trim();
-  const productName = input.productName?.trim() ?? "";
+  const safeInput = safeIdentityInput(input);
+  const scheduleModel = safeInput.scheduleModel.trim();
+  const specText = safeInput.specText.trim();
+  const productName = safeInput.productName.trim();
 
   if (isPlaceholderScheduleModel(scheduleModel)) {
-    if (productName && specText && productNameTokensInSpec(productName, specText, input.specUrl)) {
+    if (productName && specText && productNameTokensInSpec(productName, specText, safeInput.specUrl)) {
       return true;
     }
     if (productName && !specText) {
-      return acceptSpecSheetByUrlOnly(input);
+      return acceptSpecSheetByUrlOnly(safeInput);
     }
-    if (!productName) return acceptSpecSheetByUrlOnly(input);
+    if (!productName) return acceptSpecSheetByUrlOnly(safeInput);
     return false;
   }
 
   if (!scheduleModel) return true;
-  if (!specText) return acceptSpecSheetByUrlOnly(input);
+  if (!specText) return acceptSpecSheetByUrlOnly(safeInput);
 
-  if (isSupplementaryAccessorySpecSheet(specText, input.specUrl)) return false;
-  if (isSiblingLuminaireFamilySpecSheet(input)) return false;
+  if (isSiblingLuminaireFamilySpecSheet(safeInput)) return false;
 
   if (isExactCatalogOnManufacturerDocument(scheduleModel, specText)) return true;
 
-  if (catalogModelMatchesSpec(scheduleModel, productName || undefined, specText, input.specUrl)) {
-    return true;
-  }
-
   if (isWeEfFamilySpecSheet(specText)) {
-    const scheduleFamilies = luminaireFamilyTokens(input.productName, input.scheduleModel);
+    const scheduleFamilies = luminaireFamilyTokens(safeInput.productName, safeInput.scheduleModel);
     const primarySpecFamily = primaryLuminaireFamilyFromSpec(specText);
     if (scheduleFamilies.size > 0 && primarySpecFamily && scheduleFamilies.has(primarySpecFamily)) {
-      const scheduleCatalogs = extractWeEfCatalogCodes(input.scheduleModel);
+      const scheduleCatalogs = extractWeEfCatalogCodes(safeInput.scheduleModel);
       if (scheduleCatalogs.length === 0) return true;
       return scheduleCatalogs.some((catalog) => weEfCatalogInSpecText(catalog, specText));
     }
     return false;
   }
 
-  const compact = catalogCompactKey(scheduleModel);
-  if (compact.startsWith("4531") && isLightProjectsMiniSchedule(input)) {
-    return lightProjectsMiniSpecMatches(input);
+  if (catalogModelMatchesSpec(scheduleModel, productName || undefined, specText, safeInput.specUrl)) {
+    return true;
   }
-  if (compact.startsWith("4532") && isLightProjectsSpotBigSchedule(input)) {
-    return lightProjectsSpotBigSpecMatches(input);
+
+  if (isSupplementaryAccessorySpecSheet(specText, safeInput.specUrl)) return false;
+
+  const compact = catalogCompactKey(scheduleModel);
+  if (compact.startsWith("4531") && isLightProjectsMiniSchedule(safeInput)) {
+    return lightProjectsMiniSpecMatches(safeInput);
+  }
+  if (compact.startsWith("4532") && isLightProjectsSpotBigSchedule(safeInput)) {
+    return lightProjectsSpotBigSpecMatches(safeInput);
   }
   if (/^45008/.test(compact)) {
-    return lightProjectsLedstar1SpecMatches(input);
+    return lightProjectsLedstar1SpecMatches(safeInput);
   }
 
-  const tokenMatch = matchScheduleConfigTokensOnDocument(scheduleModel, [input.specUrl ?? ""], specText);
+  const tokenMatch = matchScheduleConfigTokensOnDocument(scheduleModel, [safeInput.specUrl], specText);
   if (tokenMatch.matchedCount >= 3) return true;
 
-  const url = (input.specUrl ?? "").toLowerCase();
+  const url = safeInput.specUrl.toLowerCase();
   if (compact.length >= 8 && url.includes(compact.slice(0, Math.min(12, compact.length)).toLowerCase())) {
     return true;
   }
@@ -268,10 +296,10 @@ export function specSheetMatchesScheduleFixture(input: SpecSheetIdentityInput): 
 
 /** Prudential slug URLs like /downloads/specs/{compact-model}.pdf are guesses and usually 404. */
 export function isFabricatedPruliteSpecUrl(
-  url: string,
+  url: string | null | undefined,
   scheduleModel?: string | null
 ): boolean {
-  const lower = url.toLowerCase();
+  const lower = safeString(url).toLowerCase();
   if (!/prulite\.com|prudentiallighting\.com/i.test(lower)) return false;
   if (!/\/downloads\/specs\//i.test(lower)) return false;
   const compact = catalogCompactKey(scheduleModel ?? "").toLowerCase();
@@ -283,19 +311,20 @@ export function isFabricatedPruliteSpecUrl(
 }
 
 function acceptSpecSheetByUrlOnly(input: SpecSheetIdentityInput): boolean {
-  const url = (input.specUrl ?? "").toLowerCase();
+  const safeInput = safeIdentityInput(input);
+  const url = safeInput.specUrl.toLowerCase();
   if (!url || isSupplementaryAccessorySpecSheet("", url)) return false;
   if (!isLikelySpecDocumentUrl(url)) {
     return false;
   }
-  if (isFabricatedPruliteSpecUrl(url, input.scheduleModel)) return false;
+  if (isFabricatedPruliteSpecUrl(url, safeInput.scheduleModel)) return false;
 
-  const scheduleModel = input.scheduleModel.trim().replace(/\s+/g, "").toLowerCase();
+  const scheduleModel = safeInput.scheduleModel.trim().replace(/\s+/g, "").toLowerCase();
   if (scheduleModel && scheduleModel !== "n/a" && url.includes(scheduleModel)) {
     return true;
   }
 
-  const scheduleFamilies = luminaireFamilyTokens(input.productName, input.scheduleModel);
+  const scheduleFamilies = luminaireFamilyTokens(safeInput.productName, safeInput.scheduleModel);
   if (scheduleFamilies.size > 0 && /api\.we-ef\.com|we-ef\.com/i.test(url)) {
     const urlFamilies = luminaireFamilyTokens(url);
     if (urlFamilies.size > 0) {
@@ -310,7 +339,7 @@ function acceptSpecSheetByUrlOnly(input: SpecSheetIdentityInput): boolean {
     return false;
   }
 
-  const compact = catalogCompactKey(input.scheduleModel);
+  const compact = catalogCompactKey(safeInput.scheduleModel);
   const compactLower = compact.toLowerCase();
   if (compact.startsWith("4531") && isLightProjectsMiniSchedule(input)) {
     return /4531/.test(url) || /lp-ms/i.test(url);
@@ -326,27 +355,30 @@ function acceptSpecSheetByUrlOnly(input: SpecSheetIdentityInput): boolean {
     return true;
   }
 
-  const product = input.productName?.trim();
+  const product = safeInput.productName.trim();
   if (product && productNameTokensInSpec(product, "", url)) return true;
 
   return false;
 }
 
 function isLightProjectsMiniSchedule(input: SpecSheetIdentityInput): boolean {
-  const context = `${input.productName ?? ""} ${input.scheduleModel}`.toLowerCase();
-  return /mini\s*spot|minispot|led\s*star\s*mini/i.test(context) || catalogCompactKey(input.scheduleModel).startsWith("4531");
+  const safeInput = safeIdentityInput(input);
+  const context = `${safeInput.productName} ${safeInput.scheduleModel}`.toLowerCase();
+  return /mini\s*spot|minispot|led\s*star\s*mini/i.test(context) || catalogCompactKey(safeInput.scheduleModel).startsWith("4531");
 }
 
 function isLightProjectsSpotBigSchedule(input: SpecSheetIdentityInput): boolean {
-  const context = `${input.productName ?? ""} ${input.scheduleModel}`.toLowerCase();
-  return /spot\s*big|spotbig/i.test(context) || catalogCompactKey(input.scheduleModel).startsWith("4532");
+  const safeInput = safeIdentityInput(input);
+  const context = `${safeInput.productName} ${safeInput.scheduleModel}`.toLowerCase();
+  return /spot\s*big|spotbig/i.test(context) || catalogCompactKey(safeInput.scheduleModel).startsWith("4532");
 }
 
 function lightProjectsMiniSpecMatches(input: SpecSheetIdentityInput): boolean {
-  const head = input.specText.slice(0, 3000);
-  const url = (input.specUrl ?? "").toLowerCase();
+  const safeInput = safeIdentityInput(input);
+  const head = safeInput.specText.slice(0, 3000);
+  const url = safeInput.specUrl.toLowerCase();
 
-  if (isSupplementaryAccessorySpecSheet(input.specText, url)) return false;
+  if (isSupplementaryAccessorySpecSheet(safeInput.specText, url)) return false;
 
   if (/ledstar1_spot|45008000|45008030/i.test(url) && !/4531|lp-ms/i.test(url)) {
     return false;
@@ -361,20 +393,21 @@ function lightProjectsMiniSpecMatches(input: SpecSheetIdentityInput): boolean {
     /\b4531\b/i.test(head) ||
     /MINI\s*SPOT/i.test(head) ||
     urlProvesFamily ||
-    (/LEDSTAR\s+MINI/i.test(head) && hasOrderingGuideSignals(input.specText));
+    (/LEDSTAR\s+MINI/i.test(head) && hasOrderingGuideSignals(safeInput.specText));
 
   if (wrongFamily && !rightFamily) return false;
   if (rightFamily) {
     if (urlProvesFamily) return true;
-    return hasOrderingGuideSignals(input.specText);
+    return hasOrderingGuideSignals(safeInput.specText);
   }
 
   return urlProvesFamily;
 }
 
 function lightProjectsSpotBigSpecMatches(input: SpecSheetIdentityInput): boolean {
-  const head = input.specText.slice(0, 3000);
-  const url = (input.specUrl ?? "").toLowerCase();
+  const safeInput = safeIdentityInput(input);
+  const head = safeInput.specText.slice(0, 3000);
+  const url = safeInput.specUrl.toLowerCase();
 
   if (/ledstar1_spot|45008000|lp-ms/i.test(url) && !/4532|lp-sb/i.test(url)) {
     return false;
@@ -390,8 +423,9 @@ function lightProjectsSpotBigSpecMatches(input: SpecSheetIdentityInput): boolean
 }
 
 function lightProjectsLedstar1SpecMatches(input: SpecSheetIdentityInput): boolean {
-  const head = input.specText.slice(0, 3000);
-  const url = (input.specUrl ?? "").toLowerCase();
+  const safeInput = safeIdentityInput(input);
+  const head = safeInput.specText.slice(0, 3000);
+  const url = safeInput.specUrl.toLowerCase();
 
   if (/lp-ms|4531/i.test(url) && !/45008|ledstar1/i.test(url)) return false;
 
@@ -404,11 +438,11 @@ function lightProjectsLedstar1SpecMatches(input: SpecSheetIdentityInput): boolea
 
 /** Rank direct Light Projects PDF guesses — model-specific URLs before sibling-family sheets. */
 export function scoreLightProjectsSpecUrlForSchedule(
-  url: string,
+  url: string | null | undefined,
   scheduleModel?: string | null,
   productName?: string | null
 ): number {
-  const lower = url.toLowerCase();
+  const lower = safeString(url).toLowerCase();
   const compact = scheduleModel ? catalogCompactKey(scheduleModel).toLowerCase() : "";
   let score = 0;
 
@@ -418,13 +452,13 @@ export function scoreLightProjectsSpecUrlForSchedule(
   }
 
   const context = `${productName ?? ""} ${scheduleModel ?? ""}`.toLowerCase();
-  if (/mini\s*spot|minispot|led\s*star\s*mini/i.test(context)) {
+  if (compact.startsWith("4531") || /mini\s*spot|minispot|led\s*star\s*mini/i.test(context)) {
     if (/lp-ms/i.test(lower)) score += 85;
     if (/4531/.test(lower)) score += 90;
     if (/ledstar1|45008000|45008030/i.test(lower)) score -= 100;
     if (/accessories|247-2000|cowl|mount[\s_-]?tube|eyelid/i.test(lower)) score -= 150;
   }
-  if (/spot\s*big|spotbig/i.test(context)) {
+  if (compact.startsWith("4532") || /spot\s*big|spotbig/i.test(context)) {
     if (/lp-sb/i.test(lower)) score += 85;
     if (/4532/.test(lower)) score += 90;
     if (/ledstar1|lp-ms|45008000/i.test(lower)) score -= 100;

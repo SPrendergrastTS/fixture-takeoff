@@ -1,6 +1,5 @@
 "use client";
 
-import * as React from "react";
 import { TriangleAlertIcon } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -89,7 +88,7 @@ export function ErrorState({
       <div
         role="alert"
         className={cn(
-          "flex w-full max-w-sm flex-col gap-5 rounded-lg border bg-card px-7 py-8 text-card-foreground",
+          "flex w-full max-w-sm flex-col gap-5 px-7 py-8 text-foreground",
           className
         )}
       >

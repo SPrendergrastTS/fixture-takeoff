@@ -9,12 +9,12 @@
  * on a separate CDN host that is NOT WAF-protected, so this works even when
  * the product page itself was blocked).
  *
- * Hard-bounded, JSON-schema-strict, no-op when OPENAI_API_KEY is missing.
+ * Hard-bounded, JSON-schema-strict, and fails fast when Key Vault OpenAI credentials are unavailable.
  */
 
 import { z } from "zod";
 
-import { getOpenAiApiKey, isOpenAiConfigured } from "@/lib/env";
+import { getOpenAiApiKey } from "@/lib/env";
 import {
   fetchDocumentWithCap,
   hostnameFromUrl,
@@ -211,9 +211,7 @@ export async function browseProductPageForDownloads(input: {
   /** Brand's allowed domains (e.g. ["linealight.com"]); used in site: queries. */
   allowedDomains?: ReadonlyArray<string>;
 }): Promise<BrowseOutput | null> {
-  if (!isOpenAiConfigured()) return null;
-  const apiKey = getOpenAiApiKey();
-  if (!apiKey) return null;
+  const apiKey = await getOpenAiApiKey();
   const safe = safeHttpsUrl(input.url);
   if (!safe) return null;
 
@@ -311,14 +309,18 @@ export async function browseProductPageForDownloads(input: {
     });
   } catch (e) {
     log("fetch threw", e instanceof Error ? e.message : e);
-    return null;
+    throw new Error(
+      `OpenAI LLM browse request failed: ${e instanceof Error ? e.message : String(e)}`
+    );
   }
   if (!res.ok) {
+    const errorBody = await res.text().catch(() => "");
     if (debug) {
-      const body = await res.text().catch(() => "");
-      log(`HTTP ${res.status} ${res.statusText}`, body.slice(0, 400));
+      log(`HTTP ${res.status} ${res.statusText}`, errorBody.slice(0, 400));
     }
-    return null;
+    throw new Error(
+      `OpenAI LLM browse failed: HTTP ${res.status} ${res.statusText} ${errorBody.slice(0, 500)}`.trim()
+    );
   }
 
   let data: unknown;
@@ -326,13 +328,15 @@ export async function browseProductPageForDownloads(input: {
     data = await res.json();
   } catch (e) {
     log("json parse failed", e instanceof Error ? e.message : e);
-    return null;
+    throw new Error(
+      `OpenAI LLM browse returned invalid JSON: ${e instanceof Error ? e.message : String(e)}`
+    );
   }
 
   const text = extractResponseText(data);
   if (!text) {
     log("no output_text in response", JSON.stringify(data).slice(0, 600));
-    return null;
+    throw new Error("OpenAI LLM browse returned no output text.");
   }
   log("raw model output", text.slice(0, 600));
 
@@ -347,12 +351,14 @@ export async function browseProductPageForDownloads(input: {
     const parseRes = browseSchema.safeParse(JSON.parse(text));
     if (!parseRes.success) {
       log("schema parse failed", parseRes.error.issues);
-      return null;
+      throw new Error(parseRes.error.issues.map((issue) => issue.message).join("; "));
     }
     parsed = parseRes.data;
   } catch (e) {
     log("JSON.parse(text) failed", e instanceof Error ? e.message : e);
-    return null;
+    throw new Error(
+      `OpenAI LLM browse output could not be parsed: ${e instanceof Error ? e.message : String(e)}`
+    );
   }
 
   // Filter out hallucinated URLs (those not present in any web_search result).

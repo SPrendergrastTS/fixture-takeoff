@@ -13,10 +13,10 @@
  * fixture row via captureManufacturerProof.
  *
  * Hard-bounded: ≤ N suggestions per failed fixture × at most M failures per
- * brand call. No-op when OPENAI_API_KEY is missing.
+ * brand call. Fails fast when Key Vault OpenAI credentials are unavailable.
  */
 
-import { getOpenAiApiKey, isOpenAiConfigured } from "@/lib/env";
+import { getOpenAiApiKey } from "@/lib/env";
 import {
   attachPeerTemplateNote,
   type BrandRescueSummary,
@@ -214,8 +214,7 @@ async function callReflectionLlm(
   systemPrompt: string,
   userPrompt: string
 ): Promise<ReflectionOutput | null> {
-  const apiKey = getOpenAiApiKey();
-  if (!apiKey) return null;
+  const apiKey = await getOpenAiApiKey();
 
   const body = {
     model: REFLECTION_MODEL,
@@ -244,26 +243,40 @@ async function callReflectionLlm(
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(REFLECTION_TIMEOUT_MS),
     });
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI reflection request failed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(
+      `OpenAI reflection failed: HTTP ${res.status} ${res.statusText} ${body.slice(0, 500)}`.trim()
+    );
+  }
 
   let data: unknown;
   try {
     data = await res.json();
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI reflection returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 
   const text = extractResponseText(data);
-  if (!text) return null;
+  if (!text) throw new Error("OpenAI reflection returned no output text.");
 
   try {
     const parsed = reflectionSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+    if (!parsed.success) {
+      throw new Error(parsed.error.issues.map((issue) => issue.message).join("; "));
+    }
+    return parsed.data;
+  } catch (error) {
+    throw new Error(
+      `OpenAI reflection output could not be parsed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -312,9 +325,6 @@ export async function runBrandReflection(input: {
 }> {
   void input.organizationId;
   const { scratchpad, site, shouldAbort } = input;
-  if (!isOpenAiConfigured()) {
-    return { fixtures: input.fixtures, summary: null };
-  }
   if (await shouldAbort?.()) {
     return { fixtures: input.fixtures, summary: null };
   }
@@ -423,8 +433,8 @@ export async function runBrandReflection(input: {
           scratchpad.recordPeer(upgradedLine);
           break;
         }
-      } catch {
-        /* try next suggestion */
+      } catch (error) {
+        throw error;
       }
     }
 

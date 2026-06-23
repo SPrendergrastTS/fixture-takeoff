@@ -1,4 +1,9 @@
 import type { FixtureManufacturerFilledFields } from "@/schemas/fixtureManufacturerEnrichment";
+import {
+  canonicalFieldFromHeader,
+  canonicalExtraFieldKey,
+  normalizeExtraFieldValue,
+} from "@/schemas/fixtureScheduleColumns";
 import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
 
 /** Spec columns that manufacturer web search may fill when empty on the schedule. */
@@ -18,6 +23,20 @@ export const SCHEDULE_GAP_FIELD_KEYS = [
 ] as const;
 
 export type ScheduleGapFieldKey = (typeof SCHEDULE_GAP_FIELD_KEYS)[number];
+
+const IDENTITY_EXTRA_DUPLICATE_FIELDS = new Set([
+  "tag",
+  "quantity",
+  "manufacturer",
+  "productName",
+  "model",
+  "catalogNumber",
+]);
+
+export function isDuplicateIdentityExtraFieldKey(key: string): boolean {
+  const canonical = canonicalFieldFromHeader(key);
+  return Boolean(canonical && IDENTITY_EXTRA_DUPLICATE_FIELDS.has(canonical));
+}
 
 export function listScheduleSpecGaps(
   line: Pick<FixtureScheduleLineDraft, ScheduleGapFieldKey>
@@ -43,10 +62,24 @@ export function collectScheduleExtraFieldKeys(
   for (const line of lines) {
     for (const key of Object.keys(line.extraFields ?? {})) {
       const t = key.trim();
-      if (t) keys.add(t);
+      if (isDuplicateIdentityExtraFieldKey(t)) continue;
+      if (t) keys.add(canonicalExtraFieldKey(t));
     }
   }
   return [...keys].sort((a, b) => a.localeCompare(b));
+}
+
+function extraFieldValue(
+  fields: Record<string, string | null | undefined> | undefined,
+  key: string
+): string | undefined {
+  const canonical = canonicalExtraFieldKey(key);
+  for (const [rawKey, rawValue] of Object.entries(fields ?? {})) {
+    const value = rawValue?.trim();
+    if (!value || canonicalExtraFieldKey(rawKey) !== canonical) continue;
+    return normalizeExtraFieldValue(canonical, value);
+  }
+  return undefined;
 }
 
 /** Extra columns on this row still empty (schedule value + manufacturer fill). */
@@ -60,21 +93,26 @@ export function listScheduleExtraFieldGaps(
       ? scheduleExtraKeys
       : Object.keys(line.extraFields ?? {});
   return keys.filter((key) => {
-    const onSchedule = line.extraFields?.[key]?.trim();
-    const fromMfr = filledExtra?.[key]?.trim();
+    if (isDuplicateIdentityExtraFieldKey(key)) return false;
+    const onSchedule = extraFieldValue(line.extraFields, key);
+    const fromMfr = extraFieldValue(filledExtra, key);
     return !onSchedule && !fromMfr;
   });
 }
 
 export function hasFilledFieldValues(
   filled: FixtureManufacturerFilledFields | undefined,
-  filledExtra?: Record<string, string | null | undefined>
+  filledExtra?: Record<string, string | null | undefined>,
+  oemAdditional?: Record<string, string | null | undefined>
 ): boolean {
   if (filled?.productName?.trim()) return true;
   if (filled && SCHEDULE_GAP_FIELD_KEYS.some((key) => Boolean(filled[key]?.trim()))) {
     return true;
   }
   if (filledExtra && Object.values(filledExtra).some((v) => Boolean(v?.trim()))) {
+    return true;
+  }
+  if (oemAdditional && Object.values(oemAdditional).some((v) => Boolean(v?.trim()))) {
     return true;
   }
   return false;
@@ -99,12 +137,22 @@ export function mergeFilledExtraFields(
   base: Record<string, string> | undefined,
   next: Record<string, string | null | undefined> | undefined
 ): Record<string, string> {
-  const out: Record<string, string> = { ...(base ?? {}) };
-  if (!next) return out;
-  for (const [key, value] of Object.entries(next)) {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(base ?? {})) {
     const t = key.trim();
     const v = value?.trim();
-    if (t && v) out[t] = v;
+    if (isDuplicateIdentityExtraFieldKey(t)) continue;
+    if (!t || !v) continue;
+    const canonical = canonicalExtraFieldKey(t);
+    out[canonical] = normalizeExtraFieldValue(canonical, v);
+  }
+  for (const [key, value] of Object.entries(next ?? {})) {
+    const t = key.trim();
+    const v = value?.trim();
+    if (isDuplicateIdentityExtraFieldKey(t)) continue;
+    if (!t || !v) continue;
+    const canonical = canonicalExtraFieldKey(t);
+    out[canonical] = normalizeExtraFieldValue(canonical, v);
   }
   return out;
 }

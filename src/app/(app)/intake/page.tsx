@@ -1,12 +1,23 @@
-import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 
-import { FixtureIntakeWorkbench } from "@/components/fixture-intake/fixture-intake-workbench";
+type SearchParams = Record<string, string | string[] | undefined>;
 
-export const metadata: Metadata = {
-  title: "Intake",
-};
+export default async function IntakeRedirect({
+  searchParams,
+}: {
+  searchParams: Promise<SearchParams>;
+}) {
+  const params = await searchParams;
+  const nextParams = new URLSearchParams();
 
-export default function IntakePage() {
-  return <FixtureIntakeWorkbench />;
+  for (const [key, value] of Object.entries(params)) {
+    if (Array.isArray(value)) {
+      for (const item of value) nextParams.append(key, item);
+    } else if (typeof value === "string") {
+      nextParams.set(key, value);
+    }
+  }
+
+  const query = nextParams.toString();
+  redirect(query ? `/?${query}` : "/");
 }
-

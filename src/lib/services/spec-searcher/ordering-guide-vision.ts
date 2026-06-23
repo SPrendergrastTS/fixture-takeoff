@@ -13,14 +13,13 @@ import { fetchDocumentWithCap, safeHttpsUrl } from "@/lib/services/fixtureManufa
 import {
   chatCompletionJson,
   DEFAULT_VISION_MODEL,
-  isNonRetryableOpenAiError,
   type ChatMessage,
 } from "@/lib/services/openAiChat";
 import {
   pngBufferToDataUrl,
   renderPdfPageRegionFromBytes,
 } from "@/lib/services/fixtureScheduleAgent/pdfPageRender.service";
-import { isOpenAiConfigured } from "@/lib/env";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import type { OrderingGuide, OrderingGuideSegment } from "@/lib/services/spec-searcher/types";
 
 const ORDERING_GUIDE_VISION_SCHEMA = z.object({
@@ -88,7 +87,7 @@ export async function enrichOrderingGuideFromVision(input: {
   guide: OrderingGuide;
   specText?: string;
 }): Promise<OrderingGuide> {
-  if (!isOpenAiConfigured() || !orderingGuideNeedsVisionEnrichment(input.guide)) {
+  if (!orderingGuideNeedsVisionEnrichment(input.guide)) {
     return input.guide;
   }
 
@@ -157,8 +156,8 @@ export async function enrichOrderingGuideFromVision(input: {
 
     return mergeVisionSegments(input.guide, visionSegments);
   } catch (error) {
-    if (isNonRetryableOpenAiError(error)) throw error;
-    return input.guide;
+    rethrowIfKeyVaultSecretError(error);
+    throw error;
   }
 }
 

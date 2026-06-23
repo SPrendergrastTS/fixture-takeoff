@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 
-import { isRemoteFixtureIntakeConfigured } from "@/lib/fixture-intake/proxy";
 import {
   listLocalFixtureFiles,
   LocalIntakeError,
@@ -12,13 +11,6 @@ export async function GET(
   context: { params: Promise<{ fixtureId: string }> }
 ) {
   const { fixtureId } = await context.params;
-
-  if (isRemoteFixtureIntakeConfigured()) {
-    return NextResponse.json(
-      { error: "Fixture files are not available for remote intake yet." },
-      { status: 501 }
-    );
-  }
 
   try {
     return NextResponse.json({ files: listLocalFixtureFiles(fixtureId) });
@@ -36,13 +28,6 @@ export async function POST(
   context: { params: Promise<{ fixtureId: string }> }
 ) {
   const { fixtureId } = await context.params;
-
-  if (isRemoteFixtureIntakeConfigured()) {
-    return NextResponse.json(
-      { error: "Fixture files are not available for remote intake yet." },
-      { status: 501 }
-    );
-  }
 
   try {
     const formData = await req.formData();

@@ -4,7 +4,8 @@ import * as React from "react";
 import { FileIcon, Loader2Icon, Trash2Icon, UploadIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { useCurrentReturnTo } from "@/hooks/use-current-return-to";
 import {
   Item,
   ItemActions,
@@ -16,7 +17,10 @@ import {
 } from "@/components/ui/item";
 import type { FixtureAttachedFile, IntakeDocument } from "@/lib/fixture-intake/types";
 import { encodeFixtureIdForUrl } from "@/lib/fixture-intake/fixture-paths";
-import { resolveSpecSheetDisplayUrl, specSheetOpenUrl } from "@/lib/services/spec-searcher/order-code-builder";
+import {
+  resolveSpecFindSpecSheetDisplayUrl,
+  specFindSpecSheetOpenUrl,
+} from "@/lib/services/spec-searcher/order-code-builder";
 import type { SpecFindResult } from "@/lib/services/spec-searcher/types";
 
 function formatFileSize(bytes: number): string {
@@ -45,7 +49,6 @@ function fileTypeBadgeLabel(filename: string, contentType?: string | null): stri
   ) {
     return "XLSX";
   }
-  if (extension === "xls" || contentType === "application/vnd.ms-excel") return "XLS";
   if (extension === "xlsm") return "XLSM";
   if (extension === "png" || contentType === "image/png") return "PNG";
   if (extension === "jpg" || extension === "jpeg" || contentType === "image/jpeg") return "JPG";
@@ -106,9 +109,14 @@ export function FixtureFilesTab({
   const [deletingFileId, setDeletingFileId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const returnTo = useCurrentReturnTo();
 
-  const specSheetUrl = resolveSpecSheetDisplayUrl(specFindResult?.specSheetUrl);
-  const specSheetHref = specSheetOpenUrl(specFindResult?.specSheetUrl);
+  const specSheetUrl = resolveSpecFindSpecSheetDisplayUrl(specFindResult);
+  const specSheetHref = specFindSpecSheetOpenUrl(specFindResult, { returnTo });
+  const visibleFiles = React.useMemo(
+    () => files.filter((file) => file.id !== specFindResult?.savedSpecSheetFileId),
+    [files, specFindResult?.savedSpecSheetFileId]
+  );
 
   const loadFiles = React.useCallback(async () => {
     setIsLoading(true);
@@ -187,7 +195,7 @@ export function FixtureFilesTab({
     }
   }
 
-  const hasAnyFiles = Boolean(sourceDocument || specSheetUrl || files.length > 0);
+  const hasAnyFiles = Boolean(sourceDocument || specSheetUrl || visibleFiles.length > 0);
 
   return (
     <div className="space-y-4">
@@ -265,20 +273,20 @@ export function FixtureFilesTab({
                 </ItemTitle>
               </ItemContent>
               <ItemActions>
-                <Badge variant="secondary">Spec find</Badge>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  nativeButton={false}
-                  render={<a href={specSheetHref ?? specSheetUrl ?? "#"} target="_blank" rel="noopener noreferrer" />}
+                <Badge variant="secondary">
+                  {specFindResult?.savedSpecSheetUrl ? "Saved spec" : "Spec find"}
+                </Badge>
+                <a
+                  href={specSheetHref ?? specSheetUrl ?? "#"}
+                  className={buttonVariants({ variant: "outline", size: "sm" })}
                 >
                   Open
-                </Button>
+                </a>
               </ItemActions>
             </Item>
           ) : null}
 
-          {files.map((file) => (
+          {visibleFiles.map((file) => (
             <Item key={file.id} variant="outline" size="sm">
               <ItemMedia variant="icon">
                 <FileIcon />

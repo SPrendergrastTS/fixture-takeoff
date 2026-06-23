@@ -46,6 +46,7 @@ export function weEfDirectSpecUrlGuesses(
   productName?: string | null,
   model?: string | null
 ): string[] {
+  void model;
   const out: string[] = [];
   const seen = new Set<string>();
 
@@ -68,10 +69,11 @@ export function weEfDirectSpecUrlGuesses(
 export function weEfProductPageUrlGuesses(productName?: string | null): string[] {
   const slug = weEfLuminaireApiSlug(productName);
   if (!slug) return [];
-  const gp = productName?.toLowerCase().includes("(gp)") ? "-gp" : "";
+  const hasGp = productName?.toLowerCase().includes("(gp)") ?? false;
+  const pageSlug = hasGp ? `${slug}-%5Bgp%5D` : `${slug}-2020`;
   return [
-    `https://www.we-ef.com/products/outdoor/${slug}${gp}/`,
-    `https://www.we-ef.com/product/${slug}/`,
+    `https://we-ef.com/us/products/projectors/${pageSlug}`,
+    `https://we-ef.com/int/products/projectors/${pageSlug}`,
   ];
 }
 
@@ -109,17 +111,37 @@ export function zeroLightingProductPageUrlGuesses(
   productName?: string | null,
   _model?: string | null
 ): string[] {
+  void _model;
   const slug = slugFromLabel(productName);
   if (!slug) return [];
 
   const base = "https://www.zerolighting.com";
-  return [
-    `${base}/${slug}-utompe`,
-    `${base}/${slug}-inompe`,
-    `${base}/${slug}800-inompe`,
-    `${base}/${slug}-new-2020`,
-    `${base}/${slug}`,
-  ];
+  const slugVariants: string[] = [];
+  const genericSlug = slug.replace(/-(?:wall|pendant|pendel|ceiling|floor|table)$/i, "");
+  if (genericSlug && genericSlug !== slug) slugVariants.push(genericSlug);
+  slugVariants.push(slug);
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (url: string) => {
+    if (seen.has(url)) return;
+    seen.add(url);
+    out.push(url);
+  };
+
+  for (const value of slugVariants) {
+    add(`${base}/${value}-utompe`);
+    add(`${base}/${value}-utomva`);
+    add(`${base}/${value}-inompe`);
+    add(`${base}/${value}-inomva`);
+    add(`${base}/${value}-inompr`);
+    add(`${base}/${value}-utompr`);
+    add(`${base}/${value}800-inompe`);
+    add(`${base}/${value}-new-2020`);
+    add(`${base}/${value}`);
+  }
+
+  return out;
 }
 
 /** Known Zero Lighting /s/ PDF paths (indoor pendants often publish here). */
@@ -152,6 +174,42 @@ export function zeroLightingDirectSpecUrlGuesses(productName?: string | null): s
   return out;
 }
 
+export function lightGraphixProductPageUrlGuesses(
+  productName?: string | null,
+  model?: string | null
+): string[] {
+  const hay = `${model ?? ""} ${productName ?? ""}`;
+  const product = hay.match(/\bLD\d{2,5}(?:\s*RGB)?\b/i)?.[0]?.replace(/\s+/g, " ");
+  if (!product) return [];
+  return [`https://www.lightgraphix.co.uk/prod?product=${encodeURIComponent(product.toUpperCase())}`];
+}
+
+export function stoaneProductPageUrlGuesses(productName?: string | null): string[] {
+  const slug = slugFromLabel(productName);
+  if (!slug) return [];
+  if (slug.includes("mushroom")) {
+    return [
+      "https://www.stoanelighting.com/products/exterior/soft-landscaping",
+      "https://www.stoanelighting.com/products/mushroom",
+    ];
+  }
+  return [`https://www.stoanelighting.com/products/${slug}`];
+}
+
+export function stoaneDirectSpecUrlGuesses(
+  productName?: string | null,
+  model?: string | null
+): string[] {
+  const compact = model?.trim().toLowerCase();
+  if (!compact || !/^std-\d{6}-\d{4}$/i.test(compact)) return [];
+  const slug = slugFromLabel(productName);
+  if (!slug?.includes("mushroom")) return [];
+
+  return [
+    `https://www.stoanelighting.com/variant/report/${compact}-mushroom-custom-length-matt-black-one-single-colour-spike-3000k-95cri-inapplicable-inapplicable-25436`,
+  ];
+}
+
 /** Linea Light extensionless datasheet URLs on static.linealight.com. */
 export function lineaLightDirectSpecUrlGuesses(model?: string | null): string[] {
   const compact = model?.trim().replace(/\s+/g, "");
@@ -170,6 +228,8 @@ export function lineaLightProductPageUrlGuesses(
 ): string[] {
   const compact = model?.trim().replace(/\s+/g, "");
   if (!compact || compact.toUpperCase() === "N/A") return [];
+  const compactVariants =
+    compact === compact.toLowerCase() ? [compact] : [compact, compact.toLowerCase()];
 
   const fullSlug = slugFromLabel(productName);
   if (!fullSlug) {
@@ -186,12 +246,16 @@ export function lineaLightProductPageUrlGuesses(
   };
 
   if (firstWordSlug && firstWordSlug !== fullSlug) {
-    add(`https://www.linealight.com/en/group_${firstWordSlug}/${fullSlug}/${compact}`);
-    add(`https://www.linealight.com/en/group_${firstWordSlug}/${fullSlug}/${compact}/`);
+    for (const compactVariant of compactVariants) {
+      add(`https://www.linealight.com/en/group_${firstWordSlug}/${fullSlug}/${compactVariant}`);
+      add(`https://www.linealight.com/en/group_${firstWordSlug}/${fullSlug}/${compactVariant}/`);
+    }
   }
-  add(`https://www.linealight.com/en/group_${fullSlug}/${fullSlug}/${compact}`);
-  add(`https://www.linealight.com/en/group_${fullSlug}/${fullSlug}/${compact}/`);
-  add(`https://www.linealight.com/en/products/${compact}`);
+  for (const compactVariant of compactVariants) {
+    add(`https://www.linealight.com/en/group_${fullSlug}/${fullSlug}/${compactVariant}`);
+    add(`https://www.linealight.com/en/group_${fullSlug}/${fullSlug}/${compactVariant}/`);
+    add(`https://www.linealight.com/en/products/${compactVariant}`);
+  }
   return out;
 }
 
@@ -225,6 +289,19 @@ export function ledLinearDensityCategory(model?: string | null): 1 | 2 {
   return 2;
 }
 
+export function ledLinearConfiguratorCategory(
+  productName?: string | null,
+  model?: string | null
+): number {
+  const hay = `${productName ?? ""} ${model ?? ""}`.toLowerCase();
+  if (/\bvenus\b/.test(hay)) {
+    if (/\bsv\b|side[\s_-]?view/.test(hay)) return 7;
+    if (/\btv\b|top[\s_-]?view/.test(hay)) return 8;
+    return 7;
+  }
+  return ledLinearDensityCategory(model);
+}
+
 /**
  * LED Linear spec sheets live on TYPO3 configurator pages — not the family
  * landing page and not a static /products/{slug}.pdf path. The Downloads tab
@@ -236,9 +313,14 @@ export function ledLinearConfiguratorPageUrlGuesses(
 ): string[] {
   const family = ledLinearProductFamilySlug(productName, model);
   if (!family) return [];
-  const category = ledLinearDensityCategory(model);
+  const category = ledLinearConfiguratorCategory(productName, model);
   const base = `https://www.led-linear.com/products/${family}/lighting-source/static-white/category/${category}`;
-  return [base, `${base}/`, `${base}#downloads`, `${base}#specs`];
+  const urls = [base, `${base}/`, `${base}#downloads`, `${base}#specs`];
+  if (family === "venus-family-ip67") {
+    const viewSlug = category === 8 ? "venus-white-top-view-ip67" : "venus-white-side-view-ip67";
+    urls.push(`https://www.led-linear.com/products/${family}/${viewSlug}/${category}/configure`);
+  }
+  return urls;
 }
 
 /** LED Linear product family pages — not /products/{product-name-slug}. */
@@ -271,6 +353,7 @@ export function fixtureProductName(fixture: SpecSearchInput): string | null {
 /** Lines copied from the user's schedule PDF to steer OEM search. */
 export function intakeScheduleEvidenceLines(fixture: SpecSearchInput): string[] {
   const lines: string[] = [];
+  const projectContextLines: string[] = [];
   const seen = new Set<string>();
 
   const add = (label: string, value: string) => {
@@ -302,7 +385,17 @@ export function intakeScheduleEvidenceLines(fixture: SpecSearchInput): string[] 
     add(field, value);
   }
 
-  return lines.slice(0, 14);
+  for (const line of fixture.projectContextLines ?? []) {
+    const value = line.trim();
+    if (!value || value.length > 700) continue;
+    const contextLine = `Project context: ${value}`;
+    const key = contextLine.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    projectContextLines.push(contextLine);
+  }
+
+  return [...lines.slice(0, 14), ...projectContextLines.slice(0, 10)];
 }
 
 /** Search queries derived from intake — used before generic OEM sitemap noise. */

@@ -32,6 +32,10 @@
   ],
   "exclude": [
     "node_modules",
+    "src/generated/prisma",
+    "prisma",
+    "prisma.config.ts",
+    "tests",
     "**/* 2.ts",
     "**/* 2.tsx",
     "**/* 2.mts"

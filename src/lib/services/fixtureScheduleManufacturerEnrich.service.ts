@@ -1,4 +1,3 @@
-import { isOpenAiConfigured } from "@/lib/env";
 import {
   isLeanFixturePipelineEnabled,
   LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE,
@@ -13,6 +12,7 @@ import {
   BrandScratchpadPool,
 } from "@/lib/services/fixtureManufacturerBrandScratchpad.service";
 import { runBrandCrossFixturePhases } from "@/lib/services/fixtureManufacturerCrossFixtureOrchestrator.service";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import {
   BrandBatchLineTracker,
   prepareBrandBatchContext,
@@ -25,6 +25,7 @@ import {
 import {
   collectScheduleExtraFieldKeys,
   hasFilledFieldValues,
+  isDuplicateIdentityExtraFieldKey,
   listScheduleSpecGaps,
 } from "@/lib/services/fixtureScheduleManufacturerGaps";
 import { enrichmentWithOemFieldProvenance } from "@/lib/services/fixtureScheduleFieldProvenance.service";
@@ -32,6 +33,10 @@ import {
   type FixtureManufacturerEnrichment,
   type OfficialManufacturerSite,
 } from "@/schemas/fixtureManufacturerEnrichment";
+import {
+  canonicalExtraFieldKey,
+  normalizeExtraFieldValue,
+} from "@/schemas/fixtureScheduleColumns";
 import {
   looksLikeScheduleNoteNotModel,
   scheduleModelNumber,
@@ -156,7 +161,13 @@ export function enrichmentAllowsProductNameFill(
 export function enrichmentAllowsGapFill(enrichment: FixtureManufacturerEnrichment): boolean {
   if (enrichment.status === "error" || enrichment.status === "reseller_blocked") return false;
   if (!enrichment.modelMatchOnPage) return false;
-  if (!hasFilledFieldValues(enrichment.filledFields, enrichment.filledExtraFields)) {
+  if (
+    !hasFilledFieldValues(
+      enrichment.filledFields,
+      enrichment.filledExtraFields,
+      enrichment.oemAdditionalFields
+    )
+  ) {
     return false;
   }
   if (
@@ -199,14 +210,22 @@ export function applyManufacturerEnrichmentToLine(
   const pick = <T extends string | null | undefined>(current: T, next: T | undefined): T =>
     (current?.trim() ? current : next ?? current) as T;
 
-  const extras = { ...(line.extraFields ?? {}) };
+  const extras: Record<string, string> = {};
+  const setExtraIfMissing = (key: string, value: string | null | undefined): void => {
+    if (!value?.trim()) return;
+    if (isDuplicateIdentityExtraFieldKey(key)) return;
+    const canonical = canonicalExtraFieldKey(key);
+    if (extras[canonical]?.trim()) return;
+    extras[canonical] = normalizeExtraFieldValue(canonical, value.trim());
+  };
+  for (const [key, value] of Object.entries(line.extraFields ?? {})) {
+    setExtraIfMissing(key, value);
+  }
   for (const [key, value] of Object.entries(filledExtra)) {
-    if (!value?.trim()) continue;
-    if (!extras[key]?.trim()) extras[key] = value.trim();
+    setExtraIfMissing(key, value);
   }
   for (const [key, value] of Object.entries(enrichment.oemAdditionalFields ?? {})) {
-    if (!value?.trim()) continue;
-    if (!extras[key]?.trim()) extras[key] = value.trim();
+    setExtraIfMissing(key, value);
   }
   const extraFields = Object.keys(extras).length > 0 ? extras : undefined;
 
@@ -307,8 +326,7 @@ type EnrichOneResult = {
 };
 
 function enrichmentToBrandAnchor(
-  enrichment: FixtureManufacturerEnrichment,
-  site: OfficialManufacturerSite
+  enrichment: FixtureManufacturerEnrichment
 ): BrandSearchAnchor | null {
   if (
     !enrichment.primaryDocumentUrl?.trim() &&
@@ -325,14 +343,11 @@ function enrichmentToBrandAnchor(
   };
 }
 
-function pickBrandAnchorFromResults(
-  results: EnrichOneResult[],
-  site: OfficialManufacturerSite
-): BrandSearchAnchor | null {
+function pickBrandAnchorFromResults(results: EnrichOneResult[]): BrandSearchAnchor | null {
   for (const result of results) {
     const enrichment = result.line.manufacturerEnrichment;
     if (!enrichment) continue;
-    const anchor = enrichmentToBrandAnchor(enrichment, site);
+    const anchor = enrichmentToBrandAnchor(enrichment);
     if (anchor) return anchor;
   }
   return null;
@@ -440,22 +455,8 @@ async function enrichOneFixtureLine(
       failed: agent.failed,
     });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "Enrichment failed";
-    return finish({
-      index,
-      line: {
-        ...line,
-        manufacturerEnrichment: {
-          status: "error",
-          confidence: 0,
-          officialManufacturerDomain: site.officialDomain,
-          notes: msg.slice(0, 300),
-          searchedAt: new Date().toISOString(),
-        },
-      },
-      verified: false,
-      failed: true,
-    });
+    rethrowIfKeyVaultSecretError(e);
+    throw e;
   }
 }
 
@@ -530,12 +531,6 @@ export async function enrichFixtureLinesFromManufacturerWeb(
     }
   };
   const warnings: string[] = [];
-  if (!isOpenAiConfigured()) {
-    warnings.push(
-      "Manufacturer web enrichment skipped: OPENAI_API_KEY is required for web search."
-    );
-    return { lines, warnings };
-  }
 
   const eligibleAll = lines
     .map((line, index) => ({ line, index }))
@@ -690,8 +685,6 @@ export async function enrichFixtureLinesFromManufacturerWeb(
     return result;
   };
 
-  let results: EnrichOneResult[];
-
   const brandBatches = groupEligibleByBrandOrder(eligible);
   let positionOffset = 0;
   const batchesWithOffset = brandBatches.map((batch) => {
@@ -760,7 +753,7 @@ export async function enrichFixtureLinesFromManufacturerWeb(
       );
 
       if (site) {
-        const brandAnchor = pickBrandAnchorFromResults(batchResults, site);
+        const brandAnchor = pickBrandAnchorFromResults(batchResults);
         if (brandAnchor) {
           const failedIndices = batchResults
             .map((result, i) =>
@@ -834,7 +827,9 @@ export async function enrichFixtureLinesFromManufacturerWeb(
           );
         }
       } catch (e) {
+        rethrowIfKeyVaultSecretError(e);
         if (e instanceof ExtractionCancelledError) throw e;
+        throw e;
       }
 
       await progress.emit(`mfr:brand_enrich:${slug}:${batchSize}:${batchSize}`, {
@@ -853,7 +848,7 @@ export async function enrichFixtureLinesFromManufacturerWeb(
     }
   );
 
-  results = batchResultGroups.flat();
+  const results = batchResultGroups.flat();
 
   let verified = 0;
   let failed = 0;

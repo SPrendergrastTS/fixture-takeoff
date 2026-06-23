@@ -14,10 +14,7 @@ import {
   summarizeExtractionQuality,
   type ExtractionQualitySummary,
 } from "@/lib/services/fixtureScheduleAgent/tools";
-import type {
-  FixtureScheduleLineDraft,
-  FixtureScheduleMfrEnrichProgress,
-} from "@/schemas/fixtureSchedule";
+import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
 import { filterFixtureScheduleIssueWarnings } from "@/schemas/fixtureSchedule";
 import type {
   DocumentExtractionPlan,

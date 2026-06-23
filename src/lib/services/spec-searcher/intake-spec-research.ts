@@ -1,10 +1,9 @@
 /**
- * Intake-first spec resolution: use schedule PDF evidence to drive OpenAI web
- * research before deterministic OEM fetches (which often fail on bot-protected sites).
+ * Intake-first spec resolution: try deterministic OEM URLs first, then use
+ * schedule PDF evidence to drive OpenAI web research when direct evidence is incomplete.
  */
 
 import { resolveSpecSheetViaLlmBrowse } from "@/lib/services/fixtureManufacturerLlmBrowse.service";
-import { isOpenAiConfigured } from "@/lib/env";
 import {
   fixtureProductName,
   intakeDrivenSearchQueries,
@@ -20,9 +19,16 @@ import {
   processSearchCandidate,
   type EvidenceAccumulator,
 } from "@/lib/services/spec-searcher/evidence-drilldown";
-import { searchManufacturerSourcesWithOpenAi } from "@/lib/services/spec-searcher/openai-web-search";
-import { searchManufacturerSourcesWithReferenceImage } from "@/lib/services/spec-searcher/reverse-image-spec-search";
+import {
+  buildOpenAiManufacturerSearchPromptTrace,
+  searchManufacturerSourcesWithOpenAi,
+} from "@/lib/services/spec-searcher/openai-web-search";
+import {
+  buildReferenceImageSpecSearchPromptTrace,
+  searchManufacturerSourcesWithReferenceImage,
+} from "@/lib/services/spec-searcher/reverse-image-spec-search";
 import { rankSearchResults } from "@/lib/services/spec-searcher/result-ranker";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import type {
   FetchedSource,
   OrderingGuide,
@@ -37,6 +43,15 @@ function pdfFirst(urls: readonly string[]): string[] {
     const bPdf = /\.pdf(?:\?|#|$)|api\.we-ef\.com.*\/pdf/i.test(b) ? 1 : 0;
     return bPdf - aPdf;
   });
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error || "Unknown error.");
+}
+
+function isOpenAiCredentialError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /OpenAI .*HTTP (401|403)|OpenAI API key|Azure Key Vault/i.test(error.message);
 }
 
 export type IntakeSpecResearchInput = {
@@ -65,7 +80,7 @@ async function followOpenAiProductPages(
   researched: SearchResult[],
   productName: string | null
 ): Promise<void> {
-  const useLlmBrowse = isOpenAiConfigured();
+  const useLlmBrowse = true;
   for (const result of researched) {
     if (isOemEvidenceComplete(input.accumulator)) return;
     if (!isQualifyingProductPageUrl(result.url)) continue;
@@ -169,7 +184,7 @@ export async function runIntakeFirstSpecResearch(input: IntakeSpecResearchInput)
   if (isOemEvidenceComplete(input.accumulator)) return;
 
   await runIntakeOpenAiSpecSearch(input, queries, intakeLines, productName);
-  if (isOemEvidenceComplete(input.accumulator) || !isOpenAiConfigured()) return;
+  if (isOemEvidenceComplete(input.accumulator)) return;
 
   for (const pageUrl of guessProductPageUrls(input.fixture, input.manufacturerDomain)) {
     input.accumulator.productPageUrl = input.accumulator.productPageUrl ?? pageUrl;
@@ -231,7 +246,7 @@ export async function runIntakeOpenAiSpecSearch(
   intakeLines?: readonly string[],
   productName?: string | null
 ): Promise<void> {
-  if (isOemEvidenceComplete(input.accumulator) || !isOpenAiConfigured()) return;
+  if (isOemEvidenceComplete(input.accumulator)) return;
 
   const resolvedQueries =
     queries ??
@@ -259,9 +274,11 @@ export async function runIntakeOpenAiSpecSearch(
     if (outcome === "identity_rejected") input.rejectedSources.push(url);
   };
 
-  if (resolvedQueries.length === 0) return;
+  if (resolvedQueries.length === 0) {
+    throw new Error("OpenAI spec search had no queries to run.");
+  }
 
-  const researched = await searchManufacturerSourcesWithOpenAi({
+  const promptTrace = buildOpenAiManufacturerSearchPromptTrace({
     manufacturer: input.manufacturer,
     model: input.fixture.modelNumberRaw,
     description: resolvedProductName ?? input.fixture.description,
@@ -269,6 +286,32 @@ export async function runIntakeOpenAiSpecSearch(
     queries: resolvedQueries,
     intakeScheduleLines: resolvedLines,
   });
+
+  let researched: SearchResult[];
+  try {
+    researched = await searchManufacturerSourcesWithOpenAi({
+      manufacturer: input.manufacturer,
+      model: input.fixture.modelNumberRaw,
+      description: resolvedProductName ?? input.fixture.description,
+      manufacturerDomain: input.manufacturerDomain,
+      queries: resolvedQueries,
+      intakeScheduleLines: resolvedLines,
+    });
+  } catch (error) {
+    rethrowIfKeyVaultSecretError(error);
+    if (isOpenAiCredentialError(error)) throw error;
+
+    input.searchAttempts.push({
+      query: resolvedQueries.join(" | "),
+      source: "intake-openai-research",
+      results: [],
+      timestamp: new Date().toISOString(),
+      success: false,
+      notes: `OpenAI web research ran but failed: ${errorMessage(error)}`,
+      promptTrace,
+    });
+    return;
+  }
 
   input.searchAttempts.push({
     query: resolvedQueries.join(" | "),
@@ -278,8 +321,9 @@ export async function runIntakeOpenAiSpecSearch(
     success: researched.length > 0,
     notes:
       resolvedLines.length > 0
-        ? `OpenAI web research using ${resolvedLines.length} intake evidence line(s) from schedule PDF.`
+        ? `OpenAI web research using ${resolvedLines.length} intake/project evidence line(s).`
         : "OpenAI web research using schedule model and manufacturer.",
+    promptTrace,
   });
 
   const urls = pdfFirst(researched.map((result) => result.url));
@@ -297,7 +341,7 @@ export async function runIntakeOpenAiSpecSearch(
 export async function runIntakeReverseImageSpecSearch(
   input: IntakeSpecResearchInput & { imagePng: Buffer }
 ): Promise<void> {
-  if (isOemEvidenceComplete(input.accumulator) || !isOpenAiConfigured()) return;
+  if (isOemEvidenceComplete(input.accumulator)) return;
 
   const productName = fixtureProductName(input.fixture);
   const intakeLines = intakeScheduleEvidenceLines(input.fixture);
@@ -318,7 +362,7 @@ export async function runIntakeReverseImageSpecSearch(
     if (outcome === "identity_rejected") input.rejectedSources.push(url);
   };
 
-  const researched = await searchManufacturerSourcesWithReferenceImage({
+  const promptTrace = buildReferenceImageSpecSearchPromptTrace({
     manufacturer: input.manufacturer,
     model: input.fixture.modelNumberRaw,
     productName: productName ?? input.fixture.description,
@@ -327,6 +371,32 @@ export async function runIntakeReverseImageSpecSearch(
     intakeScheduleLines: intakeLines,
   });
 
+  let researched: SearchResult[];
+  try {
+    researched = await searchManufacturerSourcesWithReferenceImage({
+      manufacturer: input.manufacturer,
+      model: input.fixture.modelNumberRaw,
+      productName: productName ?? input.fixture.description,
+      manufacturerDomain: input.manufacturerDomain,
+      imagePng: input.imagePng,
+      intakeScheduleLines: intakeLines,
+    });
+  } catch (error) {
+    rethrowIfKeyVaultSecretError(error);
+    if (isOpenAiCredentialError(error)) throw error;
+
+    input.searchAttempts.push({
+      query: `${input.manufacturer} ${productName ?? input.fixture.modelNumberRaw ?? ""} reverse image`.trim(),
+      source: "intake-reverse-image-search",
+      results: [],
+      timestamp: new Date().toISOString(),
+      success: false,
+      notes: `OpenAI image web search ran but failed: ${errorMessage(error)}`,
+      promptTrace,
+    });
+    return;
+  }
+
   input.searchAttempts.push({
     query: `${input.manufacturer} ${productName ?? input.fixture.modelNumberRaw ?? ""} reverse image`.trim(),
     source: "intake-reverse-image-search",
@@ -334,6 +404,7 @@ export async function runIntakeReverseImageSpecSearch(
     timestamp: new Date().toISOString(),
     success: researched.length > 0,
     notes: "OpenAI web search using schedule PDF crop for visual product match.",
+    promptTrace,
   });
 
   const urls = pdfFirst(researched.map((result) => result.url));

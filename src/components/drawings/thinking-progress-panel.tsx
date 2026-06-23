@@ -81,6 +81,71 @@ function StepStatusIcon({ state }: { state: ExtractionThinkingStepState }) {
   );
 }
 
+function stepContainsState(
+  step: ExtractionThinkingStep,
+  state: ExtractionThinkingStepState
+): boolean {
+  if (step.state === state) return true;
+  return Boolean(step.children?.some((child) => stepContainsState(child, state)));
+}
+
+function effectivePhaseState(step: ExtractionThinkingStep): ExtractionThinkingStepState {
+  if (stepContainsState(step, "error")) return "error";
+  if (stepContainsState(step, "active")) return "active";
+  return step.state;
+}
+
+function compactPhaseLabel(label: string): string {
+  return label
+    .replace(/\s+agent$/i, "")
+    .replace(/^Document\s+/i, "")
+    .replace(/^Model configure$/i, "Model")
+    .trim();
+}
+
+function PhaseStatusIcon({ state }: { state: ExtractionThinkingStepState }) {
+  if (state === "done") {
+    return <CheckIcon className="size-3 text-emerald-600 dark:text-emerald-500" aria-hidden />;
+  }
+  if (state === "active") {
+    return <Loader2Icon className="size-3 animate-spin text-foreground" aria-hidden />;
+  }
+  if (state === "error") {
+    return <XIcon className="size-3 text-destructive" aria-hidden />;
+  }
+  return <span className="size-1.5 rounded-full bg-muted-foreground/35" aria-hidden />;
+}
+
+function ProgressPhaseStrip({ steps }: { steps: ExtractionThinkingStep[] }) {
+  if (steps.length < 2) return null;
+
+  return (
+    <ol className="mt-3 grid gap-1.5 sm:grid-cols-[repeat(auto-fit,minmax(8rem,1fr))]">
+      {steps.map((step) => {
+        const state = effectivePhaseState(step);
+        return (
+          <li
+            key={step.id}
+            className={cn(
+              "flex min-w-0 items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs",
+              state === "active"
+                ? "border-foreground/25 bg-foreground/[0.03] text-foreground"
+                : state === "done"
+                  ? "border-emerald-500/20 bg-emerald-500/[0.06] text-foreground"
+                  : state === "error"
+                    ? "border-destructive/25 bg-destructive/[0.06] text-destructive"
+                    : "border-border/50 bg-muted/30 text-muted-foreground"
+            )}
+          >
+            <PhaseStatusIcon state={state} />
+            <span className="min-w-0 truncate">{compactPhaseLabel(step.label)}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function ThinkingStepTree({
   steps,
   depth = 0,
@@ -190,22 +255,24 @@ export function ExpandableProgressCard({
 }) {
   return (
     <div
-      className="rounded-lg border border-border/40 bg-card/40 px-4 py-3"
+      className="rounded-md border border-border/60 bg-card px-4 py-3 shadow-sm"
       aria-live="polite"
       aria-busy={ariaBusy}
       aria-label={ariaLabel}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <div className="flex min-w-0 flex-1 items-center overflow-hidden">{summary}</div>
+      <div className="flex min-w-0 items-start gap-3">
+        <div className="min-w-0 flex-1 overflow-hidden">{summary}</div>
         {trailing}
       </div>
 
       {typeof progress === "number" ? (
-        <Progress value={progress} className="mt-2.5 h-1" />
+        <Progress value={progress} className="mt-3 h-1.5" />
       ) : null}
 
+      <ProgressPhaseStrip steps={detailSteps} />
+
       {footer || detailSteps.length > 0 ? (
-        <div className="mt-2 flex items-center gap-2">
+        <div className="mt-2.5 flex items-center gap-2">
           {footer ? <div className="min-w-0 flex-1">{footer}</div> : <div className="flex-1" />}
           {detailSteps.length > 0 ? (
             <div className="flex shrink-0 items-center gap-2">
@@ -224,7 +291,7 @@ export function ExpandableProgressCard({
       ) : null}
 
       {expanded && detailSteps.length > 0 ? (
-        <div className="mt-3 border-t border-border/30 pt-3">
+        <div className="mt-3 rounded-md bg-muted/25 p-3">
           <ThinkingStepTree steps={detailSteps} />
         </div>
       ) : null}

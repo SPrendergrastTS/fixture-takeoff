@@ -7,6 +7,7 @@
  */
 
 import { lineEligibleForManufacturerEnrich } from "@/lib/services/fixtureScheduleManufacturerEnrich.service";
+import { canonicalExtraFieldKey } from "@/schemas/fixtureScheduleColumns";
 import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
 import {
   EVALUATION_THRESHOLDS,
@@ -229,11 +230,26 @@ function perColumnFillRate(
       const v = (line as Record<string, unknown>)[column.key];
       if (typeof v === "string" && v.trim()) n++;
     } else {
-      const v = line.extraFields?.[column.key];
+      const v = extraColumnValue(line, column.key);
       if (typeof v === "string" && v.trim()) n++;
     }
   }
   return n / lines.length;
+}
+
+function extraColumnValue(line: FixtureScheduleLineDraft, columnKey: string): string {
+  const canonical = canonicalExtraFieldKey(columnKey);
+  for (const source of [
+    line.extraFields,
+    line.manufacturerEnrichment?.filledExtraFields,
+    line.manufacturerEnrichment?.oemAdditionalFields,
+  ]) {
+    for (const [key, value] of Object.entries(source ?? {})) {
+      if (canonicalExtraFieldKey(key) !== canonical) continue;
+      if (typeof value === "string" && value.trim()) return value;
+    }
+  }
+  return "";
 }
 
 function round3(n: number): number {

@@ -41,6 +41,7 @@ import {
   isNonOrderingSpecPdfText,
 } from "@/lib/services/fixtureManufacturerModelConfiguration.service";
 import { captureSpecOrderingGuideProofs } from "@/lib/services/fixtureManufacturerSpecGuideProof.service";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import type { OfficialManufacturerSite } from "@/schemas/fixtureManufacturerEnrichment";
 import {
   hasFilledFieldValues,
@@ -318,7 +319,7 @@ function applyCatalogMatchEvaluation(
     if (
       hasSpecSheet &&
       modelFamilyFromSchedule(model) &&
-      hasFilledFieldValues(base.filledFields, base.filledExtraFields)
+      hasFilledFieldValues(base.filledFields, base.filledExtraFields, base.oemAdditionalFields)
     ) {
       base.modelMatchOnPage = true;
       base.confidence = Math.max(base.confidence, MANUFACTURER_ENRICH_MIN_CONFIDENCE);
@@ -334,6 +335,7 @@ function applyCatalogMatchEvaluation(
     base.modelMatchOnPage = false;
     base.filledFields = {};
     base.filledExtraFields = {};
+    base.oemAdditionalFields = {};
     base.confidence = Math.min(base.confidence, 0.5);
     base.notes = [
       base.notes,
@@ -1056,8 +1058,9 @@ export async function captureManufacturerProof(
           documentText: capturedHtml,
         });
       }
-    } catch {
-      /* model resolution optional — must not block proof */
+    } catch (error) {
+      rethrowIfKeyVaultSecretError(error);
+      throw error;
     }
   }
 
@@ -1091,7 +1094,7 @@ export async function captureManufacturerProof(
     !exactCatalog &&
     catalogEval.tier === "exact"
   ) {
-    if (hasFilledFieldValues(base.filledFields, base.filledExtraFields)) {
+    if (hasFilledFieldValues(base.filledFields, base.filledExtraFields, base.oemAdditionalFields)) {
       base.confidence = Math.max(base.confidence, MANUFACTURER_ENRICH_MIN_CONFIDENCE);
     }
     base.notes = [
@@ -1108,7 +1111,7 @@ export async function captureManufacturerProof(
       base.modelMatchOnPage &&
       base.specSheetUrl?.trim() &&
       base.primaryDocumentUrl === base.specSheetUrl &&
-      hasFilledFieldValues(base.filledFields, base.filledExtraFields))
+      hasFilledFieldValues(base.filledFields, base.filledExtraFields, base.oemAdditionalFields))
   ) {
     base.confidence = Math.max(base.confidence, MANUFACTURER_ENRICH_MIN_CONFIDENCE);
   }

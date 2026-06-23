@@ -9,7 +9,4 @@ export default defineConfig({
   datasource: {
     url: process.env.DATABASE_URL?.trim() || "file:./prisma/dev.db",
   },
-  migrations: {
-    seed: "node prisma/seed.cjs",
-  },
 });

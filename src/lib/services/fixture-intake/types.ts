@@ -36,8 +36,18 @@ export type TechnicalAttributes = {
   mounting?: string;
   size?: string;
   length?: string;
+  dimensions?: string;
+  width?: string;
+  height?: string;
+  depth?: string;
+  diameter?: string;
+  cutOutRequired?: string;
+  recessDepth?: string;
+  spikeLength?: string;
+  weight?: string;
   shape?: string;
   wattage?: string;
+  efficacy?: string;
   lumens?: string;
   voltage?: string;
   driver?: string;
@@ -45,18 +55,25 @@ export type TechnicalAttributes = {
   colorTemp?: string;
   cri?: string;
   beamAngle?: string;
+  distribution?: string;
   finish?: string;
   lens?: string;
   emergency?: string;
   environmentRating?: string;
   certifications?: string;
-};
-
-export type NormalizedHighlight = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
+  accessories?: string;
+  control?: string;
+  remarks?: string;
+  bidUnitPrice?: string;
+  bidTax?: string;
+  bidExtendedPrice?: string;
+  bidTotal?: string;
+  bidLeadTime?: string;
+  bidAlternate?: string;
+  bidNotes?: string;
+  bidderCompany?: string;
+  bidderContact?: string;
+  bidTimestamp?: string;
 };
 
 export type FixtureEvidence = {
@@ -71,8 +88,6 @@ export type FixtureEvidence = {
   cell?: string;
   evidenceText: string;
   confidence: number;
-  /** Normalized 0–1 viewport coordinates for PDF row highlight overlays. */
-  highlight?: NormalizedHighlight;
 };
 
 export type FixtureContactRoleGuess =
@@ -128,6 +143,7 @@ export type FixtureCandidate = {
 export type FixtureHandoffPackage = {
   projectId?: string;
   sourceDocuments: DocumentClassification[];
+  extractedFileContexts: ExtractedDocumentFileContext[];
   fixtures: FixtureCandidate[];
   globalContacts: FixtureContact[];
   manufacturerDomainHints: string[];
@@ -182,9 +198,19 @@ export type ExcelExtractionUnit = {
   contacts: FixtureContact[];
 };
 
+export type ExtractedDocumentFileContext = {
+  fileId: string;
+  filename: string;
+  text: string;
+  warnings: string[];
+  pageCount?: number | null;
+  readablePageCount?: number | null;
+};
+
 export type DrawingTagStub = {
   tag: string;
   pageNumber: number;
+  occurrenceCount: number;
   confidence: number;
   evidenceText: string;
 };

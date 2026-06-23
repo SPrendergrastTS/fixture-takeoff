@@ -1,7 +1,71 @@
-import { prisma } from "@/lib/repos/db";
+import { db } from "@/lib/repos/db";
 
-export async function listFixtureIntakeDocumentsFromDb() {
-  return prisma.fixtureIntakeDocument.findMany({
+type FixtureIntakeResultRow = {
+  fixtureId: string;
+  resultJson: string;
+  updatedAt: Date;
+  createdAt: Date;
+};
+
+export type FixtureIntakeDocumentRow = {
+  id: string;
+  filename: string;
+  projectName: string | null;
+  contentType: string | null;
+  storedPath: string;
+  documentType: string;
+  status: string;
+  classificationReason: string | null;
+  extractionWarningsJson: string;
+  updatedAt: Date;
+  createdAt: Date;
+};
+
+export type FixtureIntakeSeedRow = {
+  fixtureId: string;
+  documentId: string;
+  seedJson: string;
+  updatedAt: Date;
+  createdAt: Date;
+};
+
+type FixtureIntakeSeedWithResults = {
+  fixtureId: string;
+  documentId: string;
+  seedJson: string;
+  updatedAt: Date;
+  createdAt: Date;
+  specFindResult: FixtureIntakeResultRow | null;
+  modelConfigureResult: FixtureIntakeResultRow | null;
+};
+
+export type FixtureIntakeDocumentWithFixtures = {
+  id: string;
+  filename: string;
+  projectName: string | null;
+  contentType: string | null;
+  storedPath: string;
+  documentType: string;
+  status: string;
+  classificationReason: string | null;
+  extractionWarningsJson: string;
+  updatedAt: Date;
+  createdAt: Date;
+  fixtures: FixtureIntakeSeedWithResults[];
+};
+
+export async function listFixtureIntakeDocumentRowsFromDb(): Promise<
+  FixtureIntakeDocumentRow[]
+> {
+  return db.fixtureIntakeDocument.findMany({
+    orderBy: { updatedAt: "desc" },
+  }) as Promise<FixtureIntakeDocumentRow[]>;
+}
+
+export async function listFixtureIntakeDocumentsFromDb(): Promise<
+  FixtureIntakeDocumentWithFixtures[]
+> {
+  return db.fixtureIntakeDocument.findMany({
     orderBy: { updatedAt: "desc" },
     include: {
       fixtures: {
@@ -11,7 +75,24 @@ export async function listFixtureIntakeDocumentsFromDb() {
         },
       },
     },
-  });
+  }) as Promise<FixtureIntakeDocumentWithFixtures[]>;
+}
+
+export async function listFixtureIntakeSeedRefsFromDb(): Promise<
+  Array<Pick<FixtureIntakeSeedRow, "fixtureId" | "documentId">>
+> {
+  return db.fixtureIntakeSeed.findMany({
+    select: { fixtureId: true, documentId: true },
+  }) as Promise<Array<Pick<FixtureIntakeSeedRow, "fixtureId" | "documentId">>>;
+}
+
+export async function listFixtureIntakeSeedsForDocumentFromDb(
+  documentId: string
+): Promise<Array<Pick<FixtureIntakeSeedRow, "fixtureId" | "documentId" | "seedJson">>> {
+  return db.fixtureIntakeSeed.findMany({
+    where: { documentId },
+    select: { fixtureId: true, documentId: true, seedJson: true },
+  }) as Promise<Array<Pick<FixtureIntakeSeedRow, "fixtureId" | "documentId" | "seedJson">>>;
 }
 
 export async function upsertFixtureIntakeDocument(data: {
@@ -26,7 +107,7 @@ export async function upsertFixtureIntakeDocument(data: {
   extractionWarningsJson: string;
   updatedAt: Date;
 }) {
-  return prisma.fixtureIntakeDocument.upsert({
+  return db.fixtureIntakeDocument.upsert({
     where: { id: data.id },
     create: data,
     update: {
@@ -43,76 +124,59 @@ export async function upsertFixtureIntakeDocument(data: {
   });
 }
 
+export async function updateFixtureIntakeDocumentProjectName(
+  documentId: string,
+  projectName: string,
+  updatedAt: Date
+) {
+  return db.fixtureIntakeDocument.update({
+    where: { id: documentId },
+    data: {
+      projectName,
+      updatedAt,
+    },
+  }) as Promise<FixtureIntakeDocumentRow>;
+}
+
 export async function deleteFixtureIntakeDocumentFromDb(documentId: string) {
-  return prisma.fixtureIntakeDocument.delete({ where: { id: documentId } });
+  return db.fixtureIntakeDocument.delete({ where: { id: documentId } });
 }
 
 export async function upsertFixtureIntakeSeeds(
   documentId: string,
   seeds: Array<{ fixtureId: string; seedJson: string; updatedAt: Date }>
 ) {
-  if (seeds.length === 0) {
-    await prisma.fixtureIntakeSeed.deleteMany({ where: { documentId } });
-    return;
-  }
+  await db.fixtureIntakeSeed.upsertManyForDocument({ documentId, seeds });
+}
 
-  const fixtureIds = seeds.map((seed) => seed.fixtureId);
-  await prisma.$transaction([
-    prisma.fixtureIntakeSeed.deleteMany({
-      where: {
-        documentId,
-        fixtureId: { notIn: fixtureIds },
-      },
-    }),
-    ...seeds.map((seed) =>
-      prisma.fixtureIntakeSeed.upsert({
-        where: { fixtureId: seed.fixtureId },
-        create: {
-          fixtureId: seed.fixtureId,
-          documentId,
-          seedJson: seed.seedJson,
-          updatedAt: seed.updatedAt,
-        },
-        update: {
-          documentId,
-          seedJson: seed.seedJson,
-          updatedAt: seed.updatedAt,
-        },
-      })
-    ),
-  ]);
+export async function upsertFixtureIntakeSeed(
+  documentId: string,
+  seed: { fixtureId: string; seedJson: string; updatedAt: Date }
+) {
+  return db.fixtureIntakeSeed.upsert({
+    where: { fixtureId: seed.fixtureId },
+    create: {
+      fixtureId: seed.fixtureId,
+      documentId,
+      seedJson: seed.seedJson,
+      updatedAt: seed.updatedAt,
+    },
+    update: {
+      documentId,
+      seedJson: seed.seedJson,
+      updatedAt: seed.updatedAt,
+    },
+  });
 }
 
 export async function upsertFixtureIntakeSpecFindResults(
   results: Array<{ fixtureId: string; resultJson: string; updatedAt: Date }>
 ) {
-  await Promise.all(
-    results.map((result) =>
-      prisma.fixtureIntakeSpecFindResult.upsert({
-        where: { fixtureId: result.fixtureId },
-        create: result,
-        update: {
-          resultJson: result.resultJson,
-          updatedAt: result.updatedAt,
-        },
-      })
-    )
-  );
+  await db.fixtureIntakeSpecFindResult.upsertMany({ data: results });
 }
 
 export async function upsertFixtureIntakeModelConfigureResults(
   results: Array<{ fixtureId: string; resultJson: string; updatedAt: Date }>
 ) {
-  await Promise.all(
-    results.map((result) =>
-      prisma.fixtureIntakeModelConfigureResult.upsert({
-        where: { fixtureId: result.fixtureId },
-        create: result,
-        update: {
-          resultJson: result.resultJson,
-          updatedAt: result.updatedAt,
-        },
-      })
-    )
-  );
+  await db.fixtureIntakeModelConfigureResult.upsertMany({ data: results });
 }

@@ -128,13 +128,9 @@ export function diffFixtureScheduleLines(
 }
 
 export function deriveCorrectionNominations(
-  diff: FixtureScheduleLineDiff,
-  generated: FixtureScheduleLineDraft[],
-  committed: FixtureScheduleLineDraft[]
+  diff: FixtureScheduleLineDiff
 ): FixtureCorrectionNomination[] {
   const keys = new Set<string>();
-  const genMap = lineMap(generated);
-  const comMap = lineMap(committed);
 
   if (diff.tagChanges.added.length > 0) keys.add("tag_added");
   if (diff.tagChanges.removed.length > 0) keys.add("tag_removed");

@@ -8,14 +8,19 @@ import {
   findStoredFileById,
   listStoredFiles,
 } from "@/lib/repos/stored-file.repo";
+import {
+  legacyWorkspaceStoragePath,
+  takeoffStoragePath,
+} from "@/lib/services/local-storage-root.service";
 
 const MAX_BYTES = 20 * 1024 * 1024;
 import { MAX_DRAWING_PDF_BYTES } from "@/schemas/fixtureSchedule";
 
-const FILESTORE_DIR = path.join(process.cwd(), "storage", "filestore");
+const FILESTORE_DIR = takeoffStoragePath("filestore");
+const LEGACY_FILESTORE_DIR = legacyWorkspaceStoragePath("filestore");
 
-function getRootRealPath(): string {
-  return path.resolve(FILESTORE_DIR);
+function getRootRealPath(root = FILESTORE_DIR): string {
+  return path.resolve(root);
 }
 
 export async function ensureFilestoreDir() {
@@ -41,16 +46,28 @@ function safeExtension(originalName: string): string {
  * Returns the absolute path on disk after containment checks.
  */
 export function absolutePathForStoredFile(storedPath: string): string {
+  return absolutePathForStoredFileInRoot(storedPath, FILESTORE_DIR);
+}
+
+function absolutePathForStoredFileInRoot(storedPath: string, rootDir: string): string {
   const base = path.basename(storedPath);
   if (base !== storedPath || base.includes("..")) {
     throw new Error("Invalid stored path");
   }
-  const resolved = path.resolve(FILESTORE_DIR, base);
-  const root = getRootRealPath();
+  const resolved = path.resolve(rootDir, base);
+  const root = getRootRealPath(rootDir);
   if (!resolved.startsWith(root + path.sep) && resolved !== root) {
     throw new Error("Path escapes storage root");
   }
   return resolved;
+}
+
+function storedFileReadCandidates(storedPath: string): string[] {
+  const primary = absolutePathForStoredFileInRoot(storedPath, FILESTORE_DIR);
+  const legacy = absolutePathForStoredFileInRoot(storedPath, LEGACY_FILESTORE_DIR);
+  return path.resolve(primary).toLowerCase() === path.resolve(legacy).toLowerCase()
+    ? [primary]
+    : [primary, legacy];
 }
 
 export type StoredFileRow = Awaited<
@@ -75,15 +92,34 @@ export async function loadStoredFileForDownload(id: string): Promise<{
   if (!trimmed || trimmed.includes("/") || trimmed.includes("..")) return null;
   const row = await findStoredFileById(trimmed);
   if (!row) return null;
+  const primary = absolutePathForStoredFile(row.storedPath);
+  for (const candidate of storedFileReadCandidates(row.storedPath)) {
+    try {
+      const bytes = await readFile(candidate);
+      await cacheStoredFileAtPrimary(bytes, candidate, primary);
+      return {
+        bytes,
+        mimeType: row.mimeType || "application/octet-stream",
+        originalName: row.originalName,
+      };
+    } catch {
+      /* try legacy workspace path */
+    }
+  }
+  return null;
+}
+
+async function cacheStoredFileAtPrimary(
+  bytes: Buffer,
+  source: string,
+  primary: string
+): Promise<void> {
+  if (path.resolve(source).toLowerCase() === path.resolve(primary).toLowerCase()) return;
   try {
-    const bytes = await readFile(absolutePathForStoredFile(row.storedPath));
-    return {
-      bytes,
-      mimeType: row.mimeType || "application/octet-stream",
-      originalName: row.originalName,
-    };
+    await mkdir(path.dirname(primary), { recursive: true });
+    await writeFile(primary, bytes);
   } catch {
-    return null;
+    // Best-effort migration; the legacy file was readable.
   }
 }
 
@@ -170,14 +206,16 @@ export async function removeStoredFile(id: string) {
     throw new Error("File not found");
   }
 
-  const absolute = absolutePathForStoredFile(row.storedPath);
+  const candidates = storedFileReadCandidates(row.storedPath);
 
   await deleteStoredFileById(id);
 
-  try {
-    await unlink(absolute);
-  } catch {
-    // Record removed; orphan blob is acceptable if already missing
+  for (const candidate of candidates) {
+    try {
+      await unlink(candidate);
+    } catch {
+      // Record removed; orphan blob is acceptable if already missing.
+    }
   }
 }
 

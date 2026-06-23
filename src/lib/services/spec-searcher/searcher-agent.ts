@@ -1,12 +1,6 @@
 import { fetchSearchResultSource } from "@/lib/services/spec-searcher/page-fetcher";
-import {
-  configureOneFixture,
-  type ModelConfigureProgressCallback,
-} from "@/lib/services/spec-searcher/model-config-agent";
-import {
-  findOneFixture,
-  type SpecFindProgressCallback,
-} from "@/lib/services/spec-searcher/spec-finder-agent";
+import { configureOneFixture } from "@/lib/services/spec-searcher/model-config-agent";
+import { findOneFixture } from "@/lib/services/spec-searcher/spec-finder-agent";
 import { InMemorySpecSearcherCache } from "@/lib/services/spec-searcher/cache";
 import { createNoOpWebSearchProvider } from "@/lib/services/spec-searcher/web-search-provider";
 import type {

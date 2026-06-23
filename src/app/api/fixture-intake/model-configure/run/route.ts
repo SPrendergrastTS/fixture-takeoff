@@ -1,7 +1,9 @@
 import { z } from "zod";
 
-import { fetchFixtureIntake, isRemoteFixtureIntakeConfigured } from "@/lib/fixture-intake/proxy";
+import { ensureOpenAiApiKeyAvailable } from "@/lib/env";
 import type { FixtureSeed } from "@/lib/fixture-intake/types";
+import { pdfExtractedValuesForOrderCode } from "@/lib/fixture-intake/order-code-extracted-values";
+import { productFamilyFallbacksForSeed } from "@/lib/fixture-intake/product-family-fallbacks";
 import {
   getLocalIntakeFixture,
   getLocalSpecFindResult,
@@ -12,6 +14,8 @@ import {
   flattenModelConfigureResults,
   runFixtureIntakeModelConfigure,
 } from "@/lib/services/fixture-intake/model-configure.service";
+import { normalizeFixtureSeedFromEvidence } from "@/lib/services/fixture-intake/normalize-fixture-attributes.service";
+import { syncResolvedFixtureWithConfiguratorMirror } from "@/lib/services/spec-searcher/order-code-builder";
 import type { SpecFindResult } from "@/lib/services/spec-searcher/types";
 import type { FixtureScheduleLeanSpecSearchProgress } from "@/schemas/fixtureSchedule";
 
@@ -42,15 +46,17 @@ type ErrorEvent = {
 
 type StreamEvent = ProgressEvent | CompleteEvent | ErrorEvent;
 
-async function fetchRemoteFixtureSeed(fixtureId: string): Promise<FixtureSeed> {
-  const response = await fetchFixtureIntake(`/fixtures/${encodeURIComponent(fixtureId)}`);
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(
-      `Fixture ${fixtureId} could not be loaded (${response.status}): ${text.slice(0, 200)}`
-    );
+function isAbortError(error: unknown) {
+  return (
+    (error instanceof DOMException && error.name === "AbortError") ||
+    (error instanceof Error && error.name === "AbortError")
+  );
+}
+
+function throwIfRequestAborted(signal: AbortSignal) {
+  if (signal.aborted) {
+    throw new DOMException("Model configure request was stopped.", "AbortError");
   }
-  return (await response.json()) as FixtureSeed;
 }
 
 function buildInitialProgress(seeds: FixtureSeed[]): FixtureScheduleLeanSpecSearchProgress {
@@ -65,15 +71,12 @@ function buildInitialProgress(seeds: FixtureSeed[]): FixtureScheduleLeanSpecSear
 
 async function resolveSpecFindResult(
   fixtureId: string,
-  local: boolean,
   fromBody?: Array<Record<string, unknown>>
 ): Promise<SpecFindResult> {
   const fromClient = fromBody?.find((item) => String(item.fixtureId ?? "") === fixtureId);
   if (fromClient) return fromClient as SpecFindResult;
-  if (local) {
-    const stored = await getLocalSpecFindResult(fixtureId);
-    if (stored) return stored;
-  }
+  const stored = await getLocalSpecFindResult(fixtureId);
+  if (stored) return stored;
   throw new LocalIntakeError(
     `Fixture ${fixtureId} has no spec-find result. Run Find spec sheets first.`,
     409
@@ -89,34 +92,53 @@ export async function POST(req: Request) {
     );
   }
 
+  await ensureOpenAiApiKeyAvailable();
+
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
+      let stopped = false;
+      let closed = false;
+      const markStopped = () => {
+        stopped = true;
+      };
       const send = (event: StreamEvent) => {
+        if (stopped || req.signal.aborted) return;
         controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       };
+      const close = () => {
+        if (closed) return;
+        stopped = true;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // The client may have already cancelled the stream.
+        }
+      };
+
+      req.signal.addEventListener("abort", markStopped, { once: true });
 
       void (async () => {
         try {
-          const local = !isRemoteFixtureIntakeConfigured();
+          throwIfRequestAborted(req.signal);
           const resolvedItems = await Promise.all(
             parsed.data.fixtureIds.map(async (fixtureId) => {
               const fromBody = parsed.data.fixtureSeeds?.find(
                 (seed) => String(seed.fixtureId ?? "") === fixtureId
               );
-              const seed = local
-                ? ((fromBody as FixtureSeed | undefined) ?? (await getLocalIntakeFixture(fixtureId)))
-                : ((fromBody as FixtureSeed | undefined) ??
-                  (await fetchRemoteFixtureSeed(fixtureId)));
+              const seed = fromBody
+                ? normalizeFixtureSeedFromEvidence(fromBody as FixtureSeed)
+                : await getLocalIntakeFixture(fixtureId);
               const specFind = await resolveSpecFindResult(
                 fixtureId,
-                local,
                 parsed.data.specFindResults
               );
               return { seed, specFind };
             })
           );
 
+          throwIfRequestAborted(req.signal);
           let leanSpecSearch = buildInitialProgress(resolvedItems.map((item) => item.seed));
           send({
             type: "progress",
@@ -128,6 +150,7 @@ export async function POST(req: Request) {
 
           const search = await runFixtureIntakeModelConfigure(resolvedItems, {
             onProgress: async (event) => {
+              throwIfRequestAborted(req.signal);
               const tag = event.tag?.trim() || event.fixtureId;
               const fixturePhase =
                 event.phase === "parsing"
@@ -159,11 +182,35 @@ export async function POST(req: Request) {
             },
           });
 
-          const results = flattenModelConfigureResults(search);
-          if (local) {
-            await setLocalModelConfigureResults(results);
-          }
+          throwIfRequestAborted(req.signal);
+          const sourceTextByFixtureId = new Map(
+            resolvedItems.map(({ seed, specFind }) => [
+              seed.fixtureId,
+              specFind.fetchedSource?.pdfText ?? specFind.fetchedSource?.text ?? null,
+            ])
+          );
+          const extractedValuesByFixtureId = new Map(
+            resolvedItems.map(({ seed }) => [
+              seed.fixtureId,
+              pdfExtractedValuesForOrderCode(seed),
+            ])
+          );
+          const productFamilyFallbacksByFixtureId = new Map(
+            resolvedItems.map(({ seed }) => [
+              seed.fixtureId,
+              productFamilyFallbacksForSeed(seed),
+            ])
+          );
+          const results = flattenModelConfigureResults(search).map((result) =>
+            syncResolvedFixtureWithConfiguratorMirror(result, {
+              extractedValues: extractedValuesByFixtureId.get(result.fixtureId),
+              productFamilyFallbacks: productFamilyFallbacksByFixtureId.get(result.fixtureId),
+              sourceText: sourceTextByFixtureId.get(result.fixtureId),
+            })
+          );
+          await setLocalModelConfigureResults(results);
 
+          throwIfRequestAborted(req.signal);
           const doneTags = leanSpecSearch.tags.map((tag) => {
             const phase = leanSpecSearch.fixturePhases[tag];
             if (phase === "done" || phase === "error") return [tag, phase] as const;
@@ -188,16 +235,18 @@ export async function POST(req: Request) {
             search,
             results,
           });
-          controller.close();
         } catch (error) {
+          if (isAbortError(error) || req.signal.aborted) return;
           if (error instanceof LocalIntakeError) {
             send({ type: "error", message: error.message });
           } else {
             const message =
-              error instanceof Error ? error.message : "Model configure failed.";
+                error instanceof Error ? error.message : "Model configure failed.";
             send({ type: "error", message });
           }
-          controller.close();
+        } finally {
+          req.signal.removeEventListener("abort", markStopped);
+          close();
         }
       })();
     },

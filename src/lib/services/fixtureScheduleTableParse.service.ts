@@ -8,7 +8,6 @@ import {
   stripScheduleValuePrefix,
 } from "@/lib/services/fixture-intake/bpr-lamp-metrics";
 import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
-import { sanitizeLuminaireTagFromScheduleFields } from "@/schemas/fixtureSchedule";
 
 const LUMINAIRE_TAG = /^L\d{1,2}[A-Z]{0,2}$/i;
 
@@ -40,8 +39,12 @@ export type ParsedScheduleTableRow = {
   tag: string;
   cells: string[];
   /** Populated for horizontal fixture-card layouts (column parse). */
-  fields?: Partial<Record<FixtureScheduleCanonicalField, string>>;
+  fields?: ParsedScheduleFields;
 };
+
+type ParsedScheduleFields =
+  Partial<Record<FixtureScheduleCanonicalField, string>> &
+  Record<string, string | undefined>;
 
 /** Split a TSV line into cells (tabs, else runs of 2+ spaces). */
 function splitRow(line: string): string[] {
@@ -150,19 +153,6 @@ function parseMergedCardManufacturerSegments(text: string): string[] {
       return m ? m[1]!.replace(/\s+/g, " ").trim() : "";
     })
     .filter(Boolean);
-}
-
-function applyCardFieldValues(
-  dataByTag: Map<string, Partial<Record<FixtureScheduleCanonicalField, string>>>,
-  tagOrder: string[],
-  field: FixtureScheduleCanonicalField,
-  values: string[]
-): void {
-  for (let i = 0; i < tagOrder.length && i < values.length; i++) {
-    const val = values[i]!.trim();
-    if (!val) continue;
-    dataByTag.get(tagOrder[i]!)![field] = val;
-  }
 }
 
 function applyMergedCardRangeRow(
@@ -382,6 +372,273 @@ function collectOrphanSingleTagRows(
   return out;
 }
 
+const SINGLE_CARD_STOP_LINE =
+  /^(?:IMPORTANT NOTES|Schedule:|Revision:|Status:|\d+\s+of\s+\d+\b)/i;
+
+const SINGLE_CARD_LABEL =
+  /^(?:Diameter|Height|Depth|Width|Length|Finish|Company|Range|Contact|Tel\.?|email|IP rating|Weight|Luminaire code|Lumin(?:aire|iare) lumens output|Power consumption|Power consumptions|Colour|Color|temperature|Colour rendering \(CRI\)|Color rendering \(CRI\)|Efficacy|Lam[pt] type)\s*:?\s*$/i;
+
+function normalizeSingleCardValue(value: string | null | undefined): string {
+  return (value ?? "").replace(/\s+/g, " ").trim().replace(/^:\s*/, "").trim();
+}
+
+function isSingleCardLabelCell(cell: string | undefined): boolean {
+  const value = normalizeSingleCardValue(cell);
+  if (!value) return true;
+  if (SINGLE_CARD_LABEL.test(value)) return true;
+  return Boolean(canonicalFieldFromHeader(value));
+}
+
+function firstValueAfterSingleCardLabel(
+  rows: string[][],
+  label: RegExp,
+  options: { lookAheadRows?: number; allowNumber?: boolean } = {}
+): string | null {
+  const lookAheadRows = options.lookAheadRows ?? 0;
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const cells = rows[rowIndex]!;
+    for (let cellIndex = 0; cellIndex < cells.length; cellIndex += 1) {
+      const cell = cells[cellIndex]!;
+      const inline = cell.match(label);
+      if (!inline) continue;
+
+      const inlineValue = normalizeSingleCardValue(inline[1]);
+      if (inlineValue && !isSingleCardLabelCell(inlineValue)) return inlineValue;
+
+      for (let next = cellIndex + 1; next < cells.length; next += 1) {
+        const value = normalizeSingleCardValue(cells[next]);
+        if (!value || isSingleCardLabelCell(value)) continue;
+        if (!options.allowNumber && /^\d+$/.test(value)) continue;
+        return value;
+      }
+
+      for (
+        let nextRowIndex = rowIndex + 1;
+        nextRowIndex <= Math.min(rows.length - 1, rowIndex + lookAheadRows);
+        nextRowIndex += 1
+      ) {
+        for (const nextCell of rows[nextRowIndex]!) {
+          const value = normalizeSingleCardValue(nextCell);
+          if (!value || isSingleCardLabelCell(value)) continue;
+          if (!options.allowNumber && /^\d+$/.test(value)) continue;
+          return value;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function plausibleSingleCardRangeValue(cell: string | undefined): string | null {
+  const value = normalizeSingleCardValue(cell);
+  if (!value || isSingleCardLabelCell(value)) return null;
+  if (value.length > 48) return null;
+  if (/^(?:LED|lm|IP\d{2}|\d+(?:\.\d+)?\s*(?:W|kg|mm|K)|\d+)$/i.test(value)) return null;
+  if (/\b(?:powder|coating|black|white|brown|rust|finish)\b/i.test(value)) return null;
+  if (/\b(?:designed|product|screen|aluminium|aluminum|support|base|contractor)\b/i.test(value)) {
+    return null;
+  }
+  return value;
+}
+
+function rangeValueFromSingleCardRows(rows: string[][]): string | null {
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const cells = rows[rowIndex]!;
+    const rangeIndex = cells.findIndex((cell) => /^Range\s*:?\s*$/i.test(cell.trim()));
+    if (rangeIndex < 0) continue;
+
+    const sameRow = cells
+      .slice(rangeIndex + 1)
+      .map(plausibleSingleCardRangeValue)
+      .filter((value): value is string => Boolean(value));
+    if (sameRow.length > 0) return sameRow[0]!;
+
+    const nearby = rows
+      .slice(rowIndex + 1, rowIndex + 4)
+      .flatMap((row) => row.map(plausibleSingleCardRangeValue))
+      .filter((value): value is string => Boolean(value));
+    if (nearby.length > 0) return nearby[0]!;
+  }
+  return null;
+}
+
+function isSingleCardModelValue(cell: string | undefined): boolean {
+  const value = normalizeSingleCardValue(cell);
+  if (!value || isSingleCardLabelCell(value)) return false;
+  if (/^(?:lm|LED|IP\d{2}|\d+(?:\.\d+)?\s*(?:W|kg|mm|K)|\d+)$/i.test(value)) return false;
+  if (/^\+?\d[\d\s().-]{6,}$/.test(value)) return false;
+  return value.length <= 48 && /\d/.test(value) && /^[A-Z0-9][A-Z0-9.\-_/ ]*$/i.test(value);
+}
+
+function modelValueFromSingleCardRows(rows: string[][]): string | null {
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const cells = rows[rowIndex]!;
+    const codeIndex = cells.findIndex((cell) => /^Luminaire code\s*:?\s*$/i.test(cell.trim()));
+    if (codeIndex < 0) continue;
+
+    for (let next = codeIndex + 1; next < cells.length; next += 1) {
+      if (isSingleCardModelValue(cells[next])) return normalizeSingleCardValue(cells[next]);
+    }
+
+    for (
+      let nextRowIndex = rowIndex + 1;
+      nextRowIndex <= Math.min(rows.length - 1, rowIndex + 4);
+      nextRowIndex += 1
+    ) {
+      for (const cell of rows[nextRowIndex]!) {
+        if (isSingleCardModelValue(cell)) return normalizeSingleCardValue(cell);
+      }
+    }
+  }
+  return null;
+}
+
+function colorTemperatureFromSingleCardRows(rows: string[][]): string | null {
+  const direct = firstValueAfterSingleCardLabel(rows, /^Colou?r temperature\s*:?\s*(.*)$/i);
+  if (direct) return direct;
+
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const cells = rows[rowIndex]!;
+    const temperatureIndex = cells.findIndex((cell) => /^temperature\s*:?\s*$/i.test(cell.trim()));
+    if (temperatureIndex < 0) continue;
+    const hasColourLabelNearby =
+      cells.some((cell) => /^Colou?r\s*:?\s*$/i.test(cell.trim())) ||
+      (rows[rowIndex - 1] ?? []).some((cell) => /^Colou?r\s*:?\s*$/i.test(cell.trim()));
+    if (!hasColourLabelNearby) continue;
+    for (let next = temperatureIndex + 1; next < cells.length; next += 1) {
+      const value = normalizeSingleCardValue(cells[next]);
+      if (/^\d{4}K$/i.test(value)) return value;
+    }
+  }
+  return null;
+}
+
+function lumensFromSingleCardRows(rows: string[][]): string | null {
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const cells = rows[rowIndex]!;
+    const lumensIndex = cells.findIndex((cell) =>
+      /^Lumin(?:aire|iare) lumens output\s*:?\s*$/i.test(cell.trim())
+    );
+    if (lumensIndex < 0) continue;
+    const raw = normalizeSingleCardValue(cells[lumensIndex + 1]);
+    if (!raw) continue;
+    if (/\blm\b/i.test(raw)) return raw;
+    const nearbyUnit = rows
+      .slice(rowIndex, Math.min(rows.length, rowIndex + 3))
+      .flat()
+      .some((cell) => /^lm$/i.test(cell.trim()));
+    return nearbyUnit && /^\d+(?:\.\d+)?$/.test(raw) ? `${raw}lm` : raw;
+  }
+  return null;
+}
+
+function finishFromSingleCardRows(rows: string[][]): string | null {
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+    const cells = rows[rowIndex]!;
+    const finishIndex = cells.findIndex((cell) => /^Finish\s*:?\s*$/i.test(cell.trim()));
+    if (finishIndex < 0) continue;
+
+    const parts: string[] = [];
+    const first = normalizeSingleCardValue(cells[finishIndex + 1]);
+    if (first && !isSingleCardLabelCell(first)) parts.push(first);
+
+    for (
+      let nextRowIndex = rowIndex + 1;
+      nextRowIndex <= Math.min(rows.length - 1, rowIndex + 2);
+      nextRowIndex += 1
+    ) {
+      for (const cell of rows[nextRowIndex]!) {
+        const value = normalizeSingleCardValue(cell);
+        if (!value || isSingleCardLabelCell(value)) continue;
+        if (/^(?:black|white|grey|gray|silver|rust|brown|bronze|powder|coating|painted|anodised|anodized|\w+\s+powder|\w+\s+coating)$/i.test(value)) {
+          parts.push(value);
+        }
+      }
+    }
+
+    return parts.length > 0 ? [...new Set(parts)].join(" ") : null;
+  }
+  return null;
+}
+
+function singleCardDescriptionFromRows(rows: string[][], tag: string): string | null {
+  const pieces: string[] = [];
+  let inBody = false;
+  for (const cells of rows) {
+    if (
+      cells.some((cell) =>
+        /^(?:Diameter|Height|Width|Length|Company|Range|Luminaire code|IP rating|Weight)\s*:?$/i.test(
+          cell.trim()
+        )
+      )
+    ) {
+      inBody = true;
+    }
+    if (!inBody) continue;
+
+    for (const cell of cells) {
+      const value = normalizeSingleCardValue(cell);
+      if (!value || value === tag || isSingleCardLabelCell(value)) continue;
+      if (value.length < 18) continue;
+      if (/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(value)) continue;
+      if (/^(?:Schedule|Revision|Status|Date):/i.test(value)) continue;
+      if (/\b(?:Company|Contact|email|Luminaire code|Power consumption|Colour rendering|Efficacy)\b/i.test(value)) {
+        continue;
+      }
+      if (/^\+?\d[\d\s().-]{6,}$/.test(value)) continue;
+      pieces.push(value);
+    }
+  }
+  return pieces.length > 0 ? pieces.join(" ").replace(/\s+/g, " ").trim() : null;
+}
+
+function parseScheduleRowsFromSingleFixtureCardTsv(lines: string[]): ParsedScheduleTableRow[] | null {
+  const stopIndex = lines.findIndex((line) => SINGLE_CARD_STOP_LINE.test(line.trim()));
+  const cardLines = lines.slice(0, stopIndex >= 0 ? stopIndex : lines.length);
+  const tagHits = cardLines.flatMap((line, rowIndex) =>
+    tagsInTagRow(line).map((hit) => ({ ...hit, rowIndex }))
+  );
+  const uniqueTags = [...new Set(tagHits.map((hit) => hit.tag))];
+  if (uniqueTags.length !== 1) return null;
+
+  const cardText = cardLines.join("\n");
+  if (!/Company\s*:/i.test(cardText) || !/Range\s*:/i.test(cardText) || !/Luminaire code\s*:/i.test(cardText)) {
+    return null;
+  }
+
+  const rows = cardLines.map(splitRow).filter((row) => row.length > 0);
+  const tag = uniqueTags[0]!;
+  const fields: ParsedScheduleFields = {};
+  const set = (field: string, value: string | null | undefined) => {
+    const normalized = normalizeSingleCardValue(value);
+    if (!normalized || isLabelOnlyScheduleValue(normalized)) return;
+    fields[field] = normalized;
+  };
+
+  set("manufacturer", firstValueAfterSingleCardLabel(rows, /^Company\s*:?\s*(.*)$/i));
+  set("productName", rangeValueFromSingleCardRows(rows));
+  set("model", modelValueFromSingleCardRows(rows));
+  set("lampType", firstValueAfterSingleCardLabel(rows, /^Lam[pt] type\s*:?\s*(.*)$/i));
+  set("lumens", lumensFromSingleCardRows(rows));
+  set("wattage", firstValueAfterSingleCardLabel(rows, /^Power consum(?:p?tion|ptions)\s*:?\s*(.*)$/i));
+  set("colorTemp", colorTemperatureFromSingleCardRows(rows));
+  set("remarks", firstValueAfterSingleCardLabel(rows, /^Colou?r rendering \(CRI\)\s*:?\s*(.*)$/i, { allowNumber: true }));
+  set("scheduleDescription", singleCardDescriptionFromRows(rows, tag));
+
+  set("Diameter", firstValueAfterSingleCardLabel(rows, /^Diameter\s*:?\s*(.*)$/i, { allowNumber: true }));
+  set("Height", firstValueAfterSingleCardLabel(rows, /^Height\s*:?\s*(.*)$/i, { allowNumber: true }));
+  set("Width", firstValueAfterSingleCardLabel(rows, /^Width\s*:?\s*(.*)$/i, { allowNumber: true }));
+  set("Length", firstValueAfterSingleCardLabel(rows, /^Length\s*:?\s*(.*)$/i, { allowNumber: true }));
+  set("Finish", finishFromSingleCardRows(rows));
+  set("IP rating", firstValueAfterSingleCardLabel(rows, /^IP rating\s*:?\s*(.*)$/i, { allowNumber: true }));
+  set("Weight", firstValueAfterSingleCardLabel(rows, /^Weight\s*:?\s*(.*)$/i, { allowNumber: true }));
+  set("Efficacy", firstValueAfterSingleCardLabel(rows, /^Efficacy\s*:?\s*(.*)$/i, { allowNumber: true }));
+
+  const values = Object.values(fields).filter(Boolean) as string[];
+  if (values.length === 0) return null;
+  return [{ tag, cells: [tag, ...values], fields }];
+}
+
 /**
  * BPR-style sheets place variant rows (L4a, L4b) on their own line after the Ref. row.
  * Insert each orphan before the first column tag with a higher luminaire number so L4B
@@ -581,7 +838,7 @@ function isDistinctMultiTagRow(lineTags: Array<{ colIdx: number; tag: string }>)
 }
 
 function parseScheduleRowsVerticalTableTsv(lines: string[]): ParsedScheduleTableRow[] {
-  const { headerIdx, typeCol, colToField } = findTableHeader(lines);
+  const { headerIdx, typeCol } = findTableHeader(lines);
   const rows: ParsedScheduleTableRow[] = [];
   const seen = new Set<string>();
   const startIdx = headerIdx >= 0 ? headerIdx + 1 : 0;
@@ -620,6 +877,9 @@ function parseScheduleRowsVerticalTableTsv(lines: string[]): ParsedScheduleTable
 export function parseScheduleRowsFromTableTsv(tableTsv: string): ParsedScheduleTableRow[] {
   const lines = tableTsv.split("\n").map((l) => l.trim()).filter(Boolean);
   if (lines.length === 0) return [];
+
+  const singleCardRows = parseScheduleRowsFromSingleFixtureCardTsv(lines);
+  if (singleCardRows && singleCardRows.length > 0) return singleCardRows;
 
   const tagRow = findFixtureColumnTagRow(lines);
   if (tagRow && tagRow.tagColumns.length >= 2) {

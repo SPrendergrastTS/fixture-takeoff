@@ -1,4 +1,5 @@
 import {
+  canonicalFieldFromHeader,
   consolidateExtraFieldsRecord,
   normalizeMisassignedElectricalFields,
 } from "@/schemas/fixtureScheduleColumns";
@@ -37,6 +38,44 @@ function normalizeCanonicalSpecFields(
   return out;
 }
 
+function promoteIdentityExtraFields(
+  line: FixtureScheduleLineDraft
+): FixtureScheduleLineDraft {
+  if (!line.extraFields) return line;
+
+  const out: FixtureScheduleLineDraft = { ...line };
+  const remaining: Record<string, string> = {};
+
+  for (const [key, rawValue] of Object.entries(line.extraFields)) {
+    const value = rawValue?.trim();
+    if (!value) continue;
+
+    const canonical = canonicalFieldFromHeader(key);
+    if (canonical === "manufacturer") {
+      if (!out.manufacturer?.trim()) out.manufacturer = value;
+      continue;
+    }
+    if (canonical === "productName") {
+      if (!out.productName?.trim()) out.productName = value;
+      continue;
+    }
+    if (canonical === "model" || canonical === "catalogNumber") {
+      if (!out.model?.trim() && !out.catalogNumber?.trim()) out.model = value;
+      continue;
+    }
+    if (canonical === "tag" || canonical === "quantity") {
+      continue;
+    }
+
+    remaining[key] = value;
+  }
+
+  return {
+    ...out,
+    extraFields: Object.keys(remaining).length > 0 ? remaining : undefined,
+  };
+}
+
 /** Clean one row: merge synonymous extra columns and normalize values. */
 export function consolidateFixtureScheduleLine(
   line: FixtureScheduleLineDraft
@@ -44,15 +83,16 @@ export function consolidateFixtureScheduleLine(
   const normalized = normalizeMisassignedElectricalFields(
     line as unknown as Record<string, unknown>
   ) as unknown as FixtureScheduleLineDraft;
+  const promoted = promoteIdentityExtraFields(normalized);
 
   let out: FixtureScheduleLineDraft = {
-    ...normalized,
-    tag: normalized.tag?.trim().toUpperCase() ?? normalized.tag,
-    manufacturer: trimStringField(normalized.manufacturer),
-    productName: trimStringField(normalized.productName),
-    model: trimStringField(normalized.model),
-    description: trimStringField(normalized.description),
-    scheduleDescription: trimStringField(normalized.scheduleDescription),
+    ...promoted,
+    tag: promoted.tag?.trim().toUpperCase() ?? promoted.tag,
+    manufacturer: trimStringField(promoted.manufacturer),
+    productName: trimStringField(promoted.productName),
+    model: trimStringField(promoted.model),
+    description: trimStringField(promoted.description),
+    scheduleDescription: trimStringField(promoted.scheduleDescription),
   };
 
   out = normalizeCanonicalSpecFields(out);

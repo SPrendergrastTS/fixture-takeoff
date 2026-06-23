@@ -110,4 +110,54 @@ Configurations
     ).toBe("conflict");
     expect(extractWeEfCatalogCodes("139-2391")).toEqual(["139-2391"]);
   });
+
+  it("does not map Light Projects product-family token to Finish", () => {
+    const validation = validateModelAgainstOrderingGuide({
+      fixture: {
+        fixtureId: "l4a",
+        modelNumberRaw: "4531 0 00 1 0 - 927 70",
+      },
+      guide: {
+        segments: [
+          {
+            name: "Colour",
+            position: 0,
+            allowedValues: ["927", "930"],
+            required: true,
+            evidence: "Colour",
+          },
+          {
+            name: "Beam",
+            position: 1,
+            allowedValues: ["20", "35", "70"],
+            required: true,
+            evidence: "Beam",
+          },
+          {
+            name: "Finish",
+            position: 2,
+            allowedValues: ["1", "2", "3", "2A", "5"],
+            required: true,
+            evidence: "Finish",
+          },
+        ],
+      },
+      sourceText: "LEDStar Mini 4531 927 70 Finish 1 2 3 2A 5",
+    });
+
+    const finish = validation.segments.find((segment) => segment.segment === "Finish");
+    expect(validation.segments.find((segment) => segment.segment === "Colour")).toMatchObject({
+      status: "confirmed",
+      resolvedToken: "927",
+    });
+    expect(validation.segments.find((segment) => segment.segment === "Beam")).toMatchObject({
+      status: "confirmed",
+      resolvedToken: "70",
+    });
+    expect(finish).toMatchObject({
+      status: "unresolved",
+      resolvedToken: "__FINISH_UNKNOWN__",
+    });
+    expect(validation.finalTokens).not.toContain("4531");
+  });
 });

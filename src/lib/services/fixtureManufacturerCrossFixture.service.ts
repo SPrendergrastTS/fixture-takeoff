@@ -22,7 +22,6 @@ import {
   safeHttpsUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import {
-  buildCandidateSlugs,
   formatUrlTemplate,
   materializeUrlTemplate,
   type UrlTemplate,

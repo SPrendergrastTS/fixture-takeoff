@@ -177,7 +177,7 @@ export function buildIntakeDrivenSearchQueries(input: {
     if (model) out.add(`site:api.we-ef.com "${model}" pdf`);
   }
 
-  if (domain === "designlightprojects.co.uk" && model) {
+  if ((domain === "lightprojects.co.uk" || domain === "designlightprojects.co.uk") && model) {
     const compact = model.replace(/[\s\-_]+/g, "").toLowerCase();
     if (compact.length >= 8) out.add(`site:${domain} ${compact.slice(0, 12)} pdf`);
   }

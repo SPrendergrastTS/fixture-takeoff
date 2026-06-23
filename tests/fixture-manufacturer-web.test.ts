@@ -27,13 +27,16 @@ import {
   coerceManufacturerSearchDocumentUrls,
   normalizeAcuityBrandsCatalogUrl,
   normalizeWeEfSpecSheetPdfUrl,
-  matchScheduleConfigTokensOnDocument,
   scheduleModelConfigTokens,
   scheduleModelHasPlaceholder,
   sniffImageMime,
   urlPathSearchTokens,
 } from "@/lib/services/fixtureManufacturerWeb.service";
-import { mergeSearchWithOfficialSite, hasManufacturerSpecSheetUrl } from "@/lib/services/openAiFixtureManufacturerEnrich.service";
+import {
+  hasManufacturerSpecSheetUrl,
+  mergeSearchWithOfficialSite,
+  normalizeManufacturerDocExtractionResult,
+} from "@/lib/services/openAiFixtureManufacturerEnrich.service";
 import { pickBestSearch } from "@/lib/services/procurementAgent/navigate";
 import {
   applyManufacturerEnrichmentToLine,
@@ -49,11 +52,13 @@ import {
 import { proofCaptureTargetUrls } from "@/lib/services/fixtureManufacturerProofCapture.service";
 import {
   collectScheduleExtraFieldKeys,
+  hasFilledFieldValues,
   listScheduleExtraFieldGaps,
   listScheduleSpecGaps,
   listScheduleSpecGapsAfterFill,
   mergeFilledExtraFields,
   mergeFilledFields,
+  mergeOemAdditionalFields,
 } from "@/lib/services/fixtureScheduleManufacturerGaps";
 
 describe("fixtureManufacturerWeb", () => {
@@ -235,6 +240,11 @@ describe("fixtureManufacturerWeb", () => {
     expect(
       isManufacturerConfiguratorUrl(
         "https://www.led-linear.com/products/venus-family-ip67/venus-white-side-view-ip67/7/configure"
+      )
+    ).toBe(true);
+    expect(
+      isManufacturerConfiguratorUrl(
+        "https://www.led-linear.com/products/venus-family-ip67/lighting-source/static-white/category/7"
       )
     ).toBe(true);
     expect(isManufacturerConfiguratorUrl("https://www.we-ef.com/products/flc220-led")).toBe(false);
@@ -512,13 +522,6 @@ describe("applyManufacturerEnrichmentToLine", () => {
   });
 
   it("rejects gap fill when verified but model not exact on OEM document", () => {
-    const line = {
-      tag: "L1",
-      quantity: 1,
-      manufacturer: "WE-EF",
-      model: "139-2512",
-      wattage: null,
-    };
     const enrichment = {
       status: "verified" as const,
       confidence: 0.9,
@@ -597,6 +600,59 @@ describe("applyManufacturerEnrichmentToLine", () => {
     });
     expect(enriched.productName).toBe("Schedule Name");
   });
+
+  it("merges OEM extra fields into canonical columns without overwriting schedule values", () => {
+    const line = {
+      tag: "L8",
+      quantity: 1,
+      manufacturer: "WE-EF",
+      model: "139-2512",
+      extraFields: {
+        "IP rating": "IP65",
+      },
+    };
+    const enriched = applyManufacturerEnrichmentToLine(line, {
+      status: "verified",
+      confidence: 0.95,
+      modelMatchOnPage: true,
+      primaryDocumentUrl: "https://www.we-ef.com/spec.pdf",
+      filledExtraFields: {
+        IP: "IP66",
+        "Colour rendering (CRI)": "90",
+      },
+    });
+
+    expect(enriched.extraFields).toEqual({
+      IP: "IP65",
+      CRI: "90",
+    });
+  });
+
+  it("allows gap fill when OEM only found additional technical fields", () => {
+    const line = {
+      tag: "L9",
+      quantity: 1,
+      manufacturer: "WE-EF",
+      model: "139-2512",
+    };
+    const enrichment = {
+      status: "verified" as const,
+      confidence: 0.95,
+      modelMatchOnPage: true,
+      primaryDocumentUrl: "https://www.we-ef.com/spec.pdf",
+      oemAdditionalFields: {
+        "IP rating": "IP 66",
+        "Beam angle": "25 deg",
+      },
+    };
+
+    expect(enrichmentAllowsGapFill(enrichment)).toBe(true);
+    const enriched = applyManufacturerEnrichmentToLine(line, enrichment);
+    expect(enriched.extraFields).toEqual({
+      Beam: "25 deg",
+      IP: "IP66",
+    });
+  });
 });
 
 describe("proofCaptureTargetUrls", () => {
@@ -670,13 +726,13 @@ describe("schedule extra field gaps", () => {
       { extraFields: { "IP Rating": "65" } },
     ];
     const keys = collectScheduleExtraFieldKeys(lines);
-    expect(keys).toEqual(["CRI", "IP Rating"]);
+    expect(keys).toEqual(["CRI", "IP"]);
 
     const gaps = listScheduleExtraFieldGaps(
       { extraFields: { CRI: "", "IP Rating": "" } },
       keys
     );
-    expect(gaps).toEqual(["CRI", "IP Rating"]);
+    expect(gaps).toEqual(["CRI", "IP"]);
 
     const merged = mergeFilledExtraFields(undefined, { CRI: "90" });
     const after = listScheduleExtraFieldGaps(
@@ -685,7 +741,67 @@ describe("schedule extra field gaps", () => {
       merged
     );
     expect(after).not.toContain("CRI");
-    expect(after).toContain("IP Rating");
+    expect(after).toContain("IP");
+  });
+
+  it("canonicalizes synonymous filled extra fields", () => {
+    const merged = mergeFilledExtraFields(
+      { "IP rating": "IP 65" },
+      { IP: "IP66", "Colour rendering (CRI)": "90", Productname: "EVO" }
+    );
+
+    expect(merged).toEqual({
+      IP: "IP66",
+      CRI: "90",
+    });
+
+    const gaps = listScheduleExtraFieldGaps(
+      { extraFields: { "Ingress protection": "" } },
+      ["IP", "CRI"],
+      merged
+    );
+    expect(gaps).toEqual([]);
+  });
+
+  it("counts OEM-only additional fields as filled manufacturer data", () => {
+    const additional = mergeOemAdditionalFields(undefined, {
+      "IP rating": "IP 66",
+      Productname: "duplicate identity",
+    });
+
+    expect(additional).toEqual({ IP: "IP66" });
+    expect(hasFilledFieldValues(undefined, undefined, additional)).toBe(true);
+  });
+});
+
+describe("manufacturer document extraction normalization", () => {
+  it("matches returned extra fields by canonical concept instead of exact spelling", () => {
+    const normalized = normalizeManufacturerDocExtractionResult(
+      {
+        filledExtraFields: {
+          IP: "IP 66",
+        },
+        additionalTechnicalFields: {
+          "Beam angle": "25 deg",
+          Voltage: "277V",
+          Productname: "FLC220 LED",
+          "Colour rendering (CRI)": "90",
+        },
+      },
+      ["IP rating", "Beam"]
+    );
+
+    expect(normalized.filled).toMatchObject({
+      productName: "FLC220 LED",
+      voltage: "277V",
+    });
+    expect(normalized.filledExtra).toEqual({
+      "IP rating": "IP66",
+      Beam: "25 deg",
+    });
+    expect(normalized.oemAdditional).toEqual({
+      CRI: "90",
+    });
   });
 });
 
@@ -741,6 +857,16 @@ describe("schedule spec gaps after manufacturer fill", () => {
     );
     expect(normalized).toContain("/luminaires/flc230-led");
     expect(normalized).toContain(".pdf?locale=en-US");
+    expect(normalized).toContain("%5Bgp%5D");
+  });
+
+  it("encodes WE-EF [gp] PDF paths for fetch and curl clients", () => {
+    const normalized = normalizeWeEfSpecSheetPdfUrl(
+      "https://api.we-ef.com/v3/public/luminaires/flc220-led-[gp]/pdf/flc220-led-[gp].pdf?locale=en-US"
+    );
+    expect(normalized).toBe(
+      "https://api.we-ef.com/v3/public/luminaires/flc220-led-%5Bgp%5D/pdf/flc220-led-%5Bgp%5D.pdf?locale=en-US"
+    );
   });
 
   it("adds locale=en-US to WE-EF family PDF URLs missing query params", () => {
@@ -794,6 +920,30 @@ describe("schedule spec gaps after manufacturer fill", () => {
     );
     expect(url).toBe("https://www.led-linear.com/files/abc-123-xyz");
     expect(url).not.toContain("def-456");
+  });
+
+  it("discovers Lumenpulse specsheet PDFs embedded as escaped JSON file URLs", () => {
+    const html = `
+      <div class="js-files-support" data-initial-data='{
+        &quot;list&quot;:[{
+          &quot;category&quot;:&quot;Specification Sheets&quot;,
+          &quot;files&quot;:[{
+            &quot;title&quot;:&quot;Complete Specsheet - Imperial&quot;,
+            &quot;file&quot;:{
+              &quot;url&quot;:&quot;https:\\/\\/storage.googleapis.com\\/lumenpulse-media\\/supportfiles\\/lfm-product-guide-2025-na-en-rev5.pdf&quot;
+            }
+          }]
+        }]
+      }'></div>
+    `;
+    const url = discoverSpecSheetPdfUrlFromHtml(
+      html,
+      "https://www.lumenpulse.com/products/5547/lumenfacade-max-continuous-run",
+      ["lumenpulse.com", "storage.googleapis.com"]
+    );
+    expect(url).toBe(
+      "https://storage.googleapis.com/lumenpulse-media/supportfiles/lfm-product-guide-2025-na-en-rev5.pdf"
+    );
   });
 });
 

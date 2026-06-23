@@ -6,14 +6,12 @@
 import {
   coerceManufacturerSearchDocumentUrls,
   catalogCompactKey,
-  catalogMatchVariants,
   discoverSpecSheetPdfUrlFromHtml,
   fetchDocumentWithCap,
   fetchHtmlWithCap,
   hostnameFromUrl,
   isAllowedManufacturerHost,
   isManufacturerHtmlErrorPage,
-  modelSearchTokens,
   oemSiteSearchQueries,
   peerlessScheduleFamilyTokens,
   normalizeManufacturerCatalogUrl,
@@ -243,62 +241,84 @@ export function prudentialDirectSpecUrlGuesses(model?: string | null): string[] 
   return [...new Set(out)];
 }
 
-/** Known designlightprojects.co.uk product-range slugs from schedule text. */
+function isLightProjectsHost(host: string): boolean {
+  const normalized = normalizeHost(host);
+  return normalized === "lightprojects.co.uk" || normalized === "designlightprojects.co.uk";
+}
+
+function isLedLinearHost(host: string): boolean {
+  const normalized = normalizeHost(host);
+  return normalized === "led-linear.com" || normalized.endsWith(".led-linear.com");
+}
+
+/** Known lightprojects.co.uk product-range slugs from schedule text. */
 export function lightProjectsProductSlugsFromContext(
   productName?: string | null,
   model?: string | null
 ): string[] {
   const context = `${productName ?? ""} ${model ?? ""}`.toLowerCase();
+  const compactModel = catalogCompactKey(model ?? "").toLowerCase();
   const slugs: string[] = [];
-  if (/mini\s*spot|minispot|led\s*star\s*mini/i.test(context)) {
-    slugs.push("light-projects-mini-spot");
+  if (/mini\s*spot|minispot|led\s*star\s*mini/i.test(context) || compactModel.startsWith("4531")) {
+    slugs.push("ledstar-ultimate-mini-spotlight");
   }
-  if (/spot\s*big|spotbig/i.test(context)) {
-    slugs.push("light-projects-spot-big");
+  if (/midi\s*spot|led\s*star\s*midi/i.test(context) || compactModel.startsWith("4532")) {
+    slugs.push("ledstar-ultimate-midi-standard-spotlight");
   }
   if (/flood/i.test(context)) {
     slugs.push("light-projects-floodlight");
   }
   if (/led\s*star/i.test(context) && slugs.length === 0) {
-    slugs.push("light-projects-mini-spot", "light-projects-spot-big");
+    slugs.push("ledstar-ultimate-mini-spotlight", "ledstar-ultimate-midi-standard-spotlight");
   }
   return [...new Set(slugs)];
 }
 
-/** Direct designlightprojects.co.uk URLs — ranked without fetch (site often blocks www). */
+function lightProjectsProductPath(slug: string): string {
+  const base =
+    "/product-ranges/light-projects/light-projects-interior_exterior/ledstar_ultimate";
+  if (slug.startsWith("ledstar-ultimate-mini")) {
+    return `${base}/ledstar_ultimate_mini/${slug}/`;
+  }
+  if (slug.startsWith("ledstar-ultimate-midi")) {
+    return `${base}/ledstar_ultimate_midi/${slug}/`;
+  }
+  return `/product-ranges/light-projects/${slug}/`;
+}
+
+/** Direct lightprojects.co.uk URLs, including current LEDStar Ultimate spec sheets. */
 export function lightProjectsDirectUrlGuesses(
   productName?: string | null,
   model?: string | null
 ): string[] {
-  const origin = "https://designlightprojects.co.uk";
+  const origin = "https://lightprojects.co.uk";
   const out = new Set<string>();
   for (const slug of lightProjectsProductSlugsFromContext(productName, model)) {
-    out.add(`${origin}/product-ranges/light-projects/${slug}/`);
+    out.add(`${origin}${lightProjectsProductPath(slug)}`);
   }
   if (model?.trim()) {
     const compact = catalogCompactKey(model).toLowerCase();
-    if (compact.length >= 8) {
-      out.add(`${origin}/downloads/specs/${compact}.pdf`);
-      if (compact.length > 12) {
-        out.add(`${origin}/downloads/specs/${compact.slice(0, 12)}.pdf`);
-      }
+    if (compact.startsWith("4531")) {
+      out.add(
+        `${origin}/wp-content/uploads/2025/06/453100000-LEDStar-Mini-Standard-Spotlight-Specsheet-12.2.26.pdf`
+      );
     }
-    for (const variant of catalogMatchVariants(model)) {
-      const key = variant.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
-      if (key.length >= 8) out.add(`${origin}/downloads/specs/${key}.pdf`);
+    if (compact.startsWith("4532")) {
+      out.add(
+        `${origin}/wp-content/uploads/2024/11/453200000-LEDStar-Midi-Standard-Spotlight-Specsheet-26.2.26.pdf`
+      );
     }
   }
   const context = `${productName ?? ""} ${model ?? ""}`.toLowerCase();
   if (/mini\s*spot|minispot|led\s*star\s*mini/i.test(context)) {
-    out.add(`${origin}/downloads/specs/lp-ms-12.pdf`);
+    out.add(
+      `${origin}/wp-content/uploads/2025/06/453100000-LEDStar-Mini-Standard-Spotlight-Specsheet-12.2.26.pdf`
+    );
   }
-  if (/mini\s*spot|minispot|led\s*star/i.test(context) && /\b45008/.test(catalogCompactKey(model ?? ""))) {
-    out.add(`${origin}/downloads/specs/45008030-927-70-1.pdf`);
-    out.add(`${origin}/downloads/specs/LEDStar1_Spot-.pdf`);
-    out.add(`${origin}/downloads/specs/ledstar1_spot-.pdf`);
-  }
-  if (/spot\s*big|spotbig/i.test(context)) {
-    out.add(`${origin}/downloads/specs/lp-sb-12.pdf`);
+  if (/midi\s*spot|led\s*star\s*midi/i.test(context)) {
+    out.add(
+      `${origin}/wp-content/uploads/2024/11/453200000-LEDStar-Midi-Standard-Spotlight-Specsheet-26.2.26.pdf`
+    );
   }
   return [...out];
 }
@@ -315,8 +335,8 @@ function genericSpecPdfGuesses(host: string, model: string): string[] {
 }
 
 function slugProbePaths(host: string, slug: string): string[] {
-  if (host === "designlightprojects.co.uk") {
-    return [`/product-ranges/light-projects/${slug}/`, `/product-ranges/${slug}/`];
+  if (isLightProjectsHost(host)) {
+    return [lightProjectsProductPath(slug), `/product-ranges/light-projects/${slug}/`];
   }
   if (host === "santacole.com" || host.endsWith(".santacole.com")) {
     return [
@@ -553,7 +573,7 @@ export async function rankManufacturerProductUrlCandidates(
     ranked.set(url, Math.max(ranked.get(url) ?? 0, score));
   };
 
-  if (normalizeHost(site.officialDomain) === "designlightprojects.co.uk") {
+  if (isLightProjectsHost(site.officialDomain)) {
     for (const url of lightProjectsDirectUrlGuesses(productName, model)) {
       rank(url, scoreProductUrlForTokens(url, tokens, productName) + 22);
     }
@@ -579,17 +599,22 @@ export async function rankManufacturerProductUrlCandidates(
       rank(url, scoreProductUrlForTokens(url, tokens, productName) + 22);
     }
   }
-  if (normalizeHost(site.officialDomain) === "led-linear.com") {
-    const { ledLinearProductPageUrlGuesses } = await import(
+  if (isLedLinearHost(site.officialDomain)) {
+    const { ledLinearConfiguratorPageUrlGuesses, ledLinearProductPageUrlGuesses } = await import(
       "@/lib/services/spec-searcher/fixture-intake-context"
     );
+    for (const url of ledLinearConfiguratorPageUrlGuesses(productName, model)) {
+      rank(url, scoreProductUrlForTokens(url, tokens, productName) + 34);
+    }
     for (const url of ledLinearProductPageUrlGuesses(productName, model)) {
       rank(url, scoreProductUrlForTokens(url, tokens, productName) + 26);
     }
   }
   if (model.trim()) {
     for (const domain of allowed) {
-      for (const url of genericSpecPdfGuesses(normalizeHost(domain), model)) {
+      const host = normalizeHost(domain);
+      if (isLightProjectsHost(host) || isLedLinearHost(host)) continue;
+      for (const url of genericSpecPdfGuesses(host, model)) {
         rank(url, scoreProductUrlForTokens(url, tokens, productName) + 10);
       }
     }
@@ -640,14 +665,14 @@ export async function rankManufacturerProductUrlCandidates(
         slugCandidates.add(slug);
       }
     }
-    if (host === "designlightprojects.co.uk") {
+    if (isLightProjectsHost(host)) {
       for (const slug of lightProjectsProductSlugsFromContext(productName, model)) {
         slugCandidates.add(slug);
       }
     }
     for (const slug of slugCandidates) {
       const knownLightProjectsSlug =
-        host === "designlightprojects.co.uk" &&
+        isLightProjectsHost(host) &&
         lightProjectsProductSlugsFromContext(productName, model).includes(slug);
       for (const path of slugProbePaths(host, slug)) {
         for (const baseHost of [...new Set([host, `www.${host}`])]) {

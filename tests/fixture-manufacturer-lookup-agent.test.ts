@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runManufacturerLookupAgent } from "@/lib/services/fixtureScheduleExtractionAgent.service";
 import { officialManufacturerSiteSchema } from "@/schemas/fixtureManufacturerEnrichment";
@@ -10,6 +10,10 @@ vi.mock("@/lib/services/fixtureManufacturerAcuityHeadlessSearch.service", () => 
 
 vi.mock("@/lib/services/fixtureManufacturerDeterministicSearch.service", () => ({
   deterministicManufacturerProductSearch: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock("@/lib/services/fixtureManufacturerLlmBrowse.service", () => ({
+  resolveSpecSheetViaLlmBrowse: vi.fn().mockResolvedValue({ pdfFinalUrl: null }),
 }));
 
 vi.mock("@/lib/services/openAiFixtureManufacturerEnrich.service", async (importOriginal) => {
@@ -24,7 +28,13 @@ vi.mock("@/lib/services/openAiFixtureManufacturerEnrich.service", async (importO
 });
 
 describe("runManufacturerLookupAgent", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("continues past deterministic null search without throwing", async () => {
+    vi.stubEnv("LEAN_FIXTURE_PIPELINE", "0");
+
     const line = {
       tag: "L4A",
       manufacturer: "PRUDENTIAL LIGHTING",

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { processFixtureScheduleExtractionRun } from "@/lib/services/fixtureScheduleExtraction.service";
+import { ensureOpenAiApiKeyAvailable } from "@/lib/env";
 
 /**
  * Fallback when `after()` from `next/server` is unavailable: POST with
@@ -39,6 +40,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "Missing runId." }, { status: 400 });
   }
 
+  await ensureOpenAiApiKeyAvailable();
   void processFixtureScheduleExtractionRun(runId);
   return NextResponse.json({ ok: true, accepted: true });
 }

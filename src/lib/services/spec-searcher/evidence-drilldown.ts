@@ -12,9 +12,12 @@ import {
   fixtureProductName,
   ledLinearConfiguratorPageUrlGuesses,
   ledLinearProductPageUrlGuesses,
+  lightGraphixProductPageUrlGuesses,
   lineaLightDirectSpecUrlGuesses,
   lineaLightProductPageUrlGuesses,
   santaColeProductPageUrlGuesses,
+  stoaneDirectSpecUrlGuesses,
+  stoaneProductPageUrlGuesses,
   zeroLightingDirectSpecUrlGuesses,
   zeroLightingProductPageUrlGuesses,
   weEfDirectSpecUrlGuesses,
@@ -191,7 +194,7 @@ export function guessProductPageUrls(
     out.push(trimmed);
   };
 
-  if (domain === "designlightprojects.co.uk") {
+  if (domain === "lightprojects.co.uk" || domain === "designlightprojects.co.uk") {
     for (const url of lightProjectsDirectUrlGuesses(fixture.description, fixture.modelNumberRaw)) {
       if (/product-ranges/i.test(url)) add(url);
     }
@@ -213,11 +216,24 @@ export function guessProductPageUrls(
     for (const url of santaColeProductPageUrlGuesses(product)) add(url);
   }
 
+  if (domain === "stoanelighting.com" || domain.endsWith(".stoanelighting.com")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of stoaneProductPageUrlGuesses(product)) add(url);
+  }
+
   if (domain === "zerolighting.com" || domain.endsWith(".zerolighting.com")) {
     const product = fixtureProductName(fixture) ?? fixture.description;
     for (const url of zeroLightingProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
       add(url);
     }
+  }
+
+  if (domain === "lightgraphix.co.uk" || domain.endsWith(".lightgraphix.co.uk")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of lightGraphixProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
+    return out;
   }
 
   if (domain.includes("linealight.com")) {
@@ -257,7 +273,7 @@ export function collectPriorityDirectSpecUrls(
     out.push(trimmed);
   };
 
-  if (domain === "designlightprojects.co.uk") {
+  if (domain === "lightprojects.co.uk" || domain === "designlightprojects.co.uk") {
     const ranked = rankLightProjectsDirectUrlGuesses(
       lightProjectsDirectUrlGuesses(fixture.description, fixture.modelNumberRaw),
       fixture.description,
@@ -287,10 +303,25 @@ export function collectPriorityDirectSpecUrls(
     return out;
   }
 
+  if (domain === "stoanelighting.com" || domain.endsWith(".stoanelighting.com")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of stoaneDirectSpecUrlGuesses(product, fixture.modelNumberRaw)) add(url);
+    for (const url of stoaneProductPageUrlGuesses(product)) add(url);
+    return out;
+  }
+
   if (domain === "zerolighting.com" || domain.endsWith(".zerolighting.com")) {
     const product = fixtureProductName(fixture) ?? fixture.description;
     for (const url of zeroLightingDirectSpecUrlGuesses(product)) add(url);
     for (const url of zeroLightingProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
+      add(url);
+    }
+    return out;
+  }
+
+  if (domain === "lightgraphix.co.uk" || domain.endsWith(".lightgraphix.co.uk")) {
+    const product = fixtureProductName(fixture) ?? fixture.description;
+    for (const url of lightGraphixProductPageUrlGuesses(product, fixture.modelNumberRaw)) {
       add(url);
     }
     return out;
@@ -488,11 +519,21 @@ export async function processSearchCandidate(
   const fetchUrl = normalizeManufacturerCatalogUrl(candidateUrl) ?? candidateUrl;
   const fetched = await input.fetchOfficial(fetchUrl);
   if (fetched.fetchStatus !== "ok") {
-    if (tryAcceptBlockedOfficialSpecUrl(input.fixture, fetchUrl, input.accumulator, input.manufacturerDomain)) {
+    if (
+      fetched.fetchStatus === "blocked" &&
+      tryAcceptBlockedOfficialSpecUrl(
+        input.fixture,
+        fetchUrl,
+        input.accumulator,
+        input.manufacturerDomain
+      )
+    ) {
       return "accepted";
     }
+    const canUseUrlOnlyFallback = fetched.fetchStatus === "blocked" || fetched.fetchStatus === "error";
     const looksLikeSpecPdf = isLikelySpecDocumentUrl(fetchUrl);
     if (
+      canUseUrlOnlyFallback &&
       looksLikeSpecPdf &&
       fetchedSpecMatchesSchedule(
         input.fixture,

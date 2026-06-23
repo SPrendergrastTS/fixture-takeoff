@@ -4,6 +4,7 @@ import { lineEligibleForManufacturerEnrich } from "@/lib/services/fixtureSchedul
 import {
   computeOemFieldProvenance,
   enrichmentWithOemFieldProvenance,
+  extraFieldDisplay,
   fixtureDialogDataEntries,
   isOemFilledField,
   scheduleFieldDisplay,
@@ -191,5 +192,71 @@ describe("fixtureScheduleFieldProvenance", () => {
     expect(labels.filter((l) => l === "Efficacy")).toHaveLength(1);
     expect(labels.filter((l) => l.toLowerCase() === "productname")).toHaveLength(0);
     expect(entries.find((e) => e.key === "productName")).toMatchObject({ value: "EVO" });
+  });
+
+  it("matches OEM-filled extra fields by canonical concept, not raw spelling", () => {
+    const line = {
+      tag: "L9",
+      manufacturer: "WE-EF",
+      model: "139-2512",
+      extraFields: {
+        "IP rating": "IP 65",
+      },
+      manufacturerEnrichment: {
+        status: "verified",
+        confidence: 1,
+        filledExtraFields: {
+          IP: "IP65",
+        },
+      },
+    } as FixtureScheduleLineDraft;
+
+    const enriched = enrichmentWithOemFieldProvenance(line, line.manufacturerEnrichment!);
+    const row = { ...line, manufacturerEnrichment: enriched };
+
+    expect(enriched.oemFilledExtraFieldKeys).toContain("IP");
+    expect(isOemFilledField(row, "IP")).toBe(true);
+    expect(extraFieldDisplay(row, "IP")).toEqual({
+      value: "IP65",
+      fromOem: true,
+    });
+  });
+
+  it("shows OEM-only additional technical fields in the fixture dialog", () => {
+    const line = {
+      tag: "L10",
+      manufacturer: "Light Graphix",
+      model: "LD56-C1-500",
+      manufacturerEnrichment: {
+        status: "verified",
+        confidence: 1,
+        oemAdditionalFields: {
+          "IP rating": "IP 66",
+          "Beam angle": "25 deg",
+        },
+      },
+    } as FixtureScheduleLineDraft;
+
+    const enriched = enrichmentWithOemFieldProvenance(line, line.manufacturerEnrichment!);
+    const row = { ...line, manufacturerEnrichment: enriched };
+    const entries = fixtureDialogDataEntries(line, line.manufacturerEnrichment);
+
+    expect(enriched.oemFilledExtraFieldKeys).toEqual(
+      expect.arrayContaining(["Beam", "IP"])
+    );
+    expect(extraFieldDisplay(row, "IP")).toEqual({
+      value: "IP66",
+      fromOem: true,
+    });
+    expect(entries.find((e) => e.key === "extra:IP")).toMatchObject({
+      label: "IP",
+      value: "IP66",
+      fromOem: true,
+    });
+    expect(entries.find((e) => e.key === "extra:Beam")).toMatchObject({
+      label: "Beam",
+      value: "25 deg",
+      fromOem: true,
+    });
   });
 });

@@ -10,6 +10,7 @@ import {
   canonicalExtraFieldKey,
   consolidateExtraFieldsRecord,
   normalizeExtraFieldHeader,
+  normalizeExtraFieldValue,
 } from "@/schemas/fixtureScheduleColumns";
 import {
   scheduleModelNumber,
@@ -23,6 +24,19 @@ const OEM_CANONICAL_FIELD_KEYS = [
   "model",
   ...SCHEDULE_GAP_FIELD_KEYS,
 ] as const;
+
+function extraFieldRecordValue(
+  fields: Record<string, string> | undefined,
+  key: string
+): string {
+  const canonical = canonicalExtraFieldKey(key);
+  for (const [rawKey, rawValue] of Object.entries(fields ?? {})) {
+    const value = rawValue?.trim();
+    if (!value || canonicalExtraFieldKey(rawKey) !== canonical) continue;
+    return normalizeExtraFieldValue(canonical, value);
+  }
+  return "";
+}
 
 export type OemFieldProvenance = {
   oemFilledFieldKeys: string[];
@@ -73,15 +87,27 @@ export function computeOemFieldProvenance(
   }
 
   const extra = new Set<string>();
-  const filledExtra = enrichment.filledExtraFields ?? {};
-  for (const [key, value] of Object.entries(filledExtra)) {
-    const k = key.trim();
-    const v = value?.trim();
-    if (!k || !v) continue;
-    const scheduleVal = line.extraFields?.[k]?.trim();
-    if (!scheduleVal || scheduleVal === v) extra.add(k);
-    else if (enrichment.modelMatchOnPage && enrichment.status !== "not_found") extra.add(k);
-  }
+  const addOemExtra = (
+    fields: Record<string, string> | undefined,
+    requireScheduleMatch: boolean
+  ) => {
+    for (const [key, value] of Object.entries(fields ?? {})) {
+      const k = key.trim();
+      const v = value?.trim();
+      if (!k || !v) continue;
+      const canonical = canonicalExtraFieldKey(k);
+      const normalized = normalizeExtraFieldValue(canonical, v);
+      const scheduleVal = extraFieldRecordValue(line.extraFields, k);
+      if (!requireScheduleMatch || !scheduleVal || scheduleVal === normalized) {
+        extra.add(canonical);
+      } else if (enrichment.modelMatchOnPage && enrichment.status !== "not_found") {
+        extra.add(canonical);
+      }
+    }
+  };
+
+  addOemExtra(enrichment.filledExtraFields, true);
+  addOemExtra(enrichment.oemAdditionalFields, true);
 
   return {
     oemFilledFieldKeys: [...canonical],
@@ -109,7 +135,14 @@ export function isOemFilledField(
   if (!enrichment) return false;
 
   if (enrichment.oemFilledFieldKeys?.includes(fieldKey)) return true;
-  if (enrichment.oemFilledExtraFieldKeys?.includes(fieldKey)) return true;
+  const canonicalExtraKey = canonicalExtraFieldKey(fieldKey);
+  if (
+    enrichment.oemFilledExtraFieldKeys?.some(
+      (key) => canonicalExtraFieldKey(key) === canonicalExtraKey
+    )
+  ) {
+    return true;
+  }
 
   const inferred = computeOemFieldProvenance(row, enrichment);
   return (
@@ -161,11 +194,13 @@ export function extraFieldDisplay(
   row: FixtureScheduleLineDraft,
   key: string
 ): { value: string; fromOem: boolean } {
-  const value = row.extraFields?.[key]?.trim() ?? "";
+  const value = extraFieldRecordValue(row.extraFields, key);
   if (value) {
     return { value, fromOem: isOemFilledField(row, key) };
   }
-  const oem = row.manufacturerEnrichment?.filledExtraFields?.[key]?.trim() ?? "";
+  const oem =
+    extraFieldRecordValue(row.manufacturerEnrichment?.filledExtraFields, key) ||
+    extraFieldRecordValue(row.manufacturerEnrichment?.oemAdditionalFields, key);
   return { value: oem, fromOem: Boolean(oem) };
 }
 
@@ -241,7 +276,11 @@ function findExtraFieldSourceKey(
   enrichment: FixtureManufacturerEnrichment | null | undefined,
   canonicalKey: string
 ): string {
-  for (const source of [row.extraFields, enrichment?.filledExtraFields]) {
+  for (const source of [
+    row.extraFields,
+    enrichment?.filledExtraFields,
+    enrichment?.oemAdditionalFields,
+  ]) {
     for (const key of Object.keys(source ?? {})) {
       if (canonicalExtraFieldKey(key) === canonicalKey) return key;
     }
@@ -343,11 +382,13 @@ export function fixtureDialogDataEntries(
   const extraKeys = new Set<string>([
     ...Object.keys(row.extraFields ?? {}),
     ...Object.keys(enrichment?.filledExtraFields ?? {}),
+    ...Object.keys(enrichment?.oemAdditionalFields ?? {}),
   ]);
 
   const mergedExtra = consolidateExtraFieldsRecord({
     ...(row.extraFields ?? {}),
     ...(enrichment?.filledExtraFields ?? {}),
+    ...(enrichment?.oemAdditionalFields ?? {}),
   });
 
   if (mergedExtra) {

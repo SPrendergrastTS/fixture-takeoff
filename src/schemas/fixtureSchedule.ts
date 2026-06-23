@@ -15,6 +15,7 @@ import {
   type FixtureManufacturerEnrichment,
 } from "@/schemas/fixtureManufacturerEnrichment";
 import {
+  consolidateExtraFieldsRecord,
   inferTagFromRawRow,
   mapRawRowToFixtureLine,
 } from "@/schemas/fixtureScheduleColumns";
@@ -923,9 +924,6 @@ const LEAN_WORKBENCH_PIPELINE_PHASES: LeanPipelinePhaseDef[] = [
   },
 ];
 
-/** @deprecated Use LEAN_DRAWING_PIPELINE_PHASES or LEAN_WORKBENCH_PIPELINE_PHASES */
-const LEAN_PIPELINE_PHASES = LEAN_DRAWING_PIPELINE_PHASES;
-
 function resolveLeanPipelinePhases(mode: "drawing" | "workbench"): LeanPipelinePhaseDef[] {
   return mode === "workbench" ? LEAN_WORKBENCH_PIPELINE_PHASES : LEAN_DRAWING_PIPELINE_PHASES;
 }
@@ -1354,6 +1352,9 @@ export const fixtureScheduleLineDraftSchema = z.object({
   roomOrArea: trimmedString.max(200).nullable().optional(),
   sheetReference: trimmedString.max(80).nullable().optional(),
   remarks: trimmedString.max(500).nullable().optional(),
+  bidderCompany: trimmedString.max(200).nullable().optional(),
+  bidderContact: trimmedString.max(240).nullable().optional(),
+  bidTimestamp: trimmedString.max(120).nullable().optional(),
   /** Columns that did not map to a canonical field (drawing header → value). */
   extraFields: z.record(z.string(), trimmedString.max(200)).optional(),
   sourcePageNumbers: z.array(z.number().int().min(1).max(10_000)).max(50).optional(),
@@ -1539,7 +1540,7 @@ export function mergeExtractedFixtureLines(
       driver: row.driver || existing.driver,
       roomOrArea: row.roomOrArea || existing.roomOrArea,
       remarks: row.remarks || existing.remarks,
-      extraFields: { ...existing.extraFields, ...row.extraFields },
+      extraFields: mergeExtraFields(existing.extraFields, row.extraFields),
       quantity: row.quantity ?? existing.quantity,
       confidence:
         row.confidence != null && existing.confidence != null
@@ -1787,7 +1788,7 @@ export function splitScheduleProductNameAndModel(value: string | null | undefine
   if (!value?.trim()) return { productName: null, model: null };
 
   const hadRangePrefix = /^range\s*:/i.test(value.trim());
-  let s = value.trim().replace(/^range\s*:\s*/i, "").trim();
+  const s = value.trim().replace(/^range\s*:\s*/i, "").trim();
   if (!s) return { productName: null, model: null };
 
   const labelMatch = SCHEDULE_MODEL_CODE_LABEL.exec(s);
@@ -2085,8 +2086,7 @@ function mergeExtraFields(
   a?: Record<string, string>,
   b?: Record<string, string>
 ): Record<string, string> | undefined {
-  const merged = { ...a, ...b };
-  return Object.keys(merged).length > 0 ? merged : undefined;
+  return consolidateExtraFieldsRecord({ ...a, ...b });
 }
 
 /** Warnings worth showing in the review UI (errors, gaps, data problems — not success notes). */

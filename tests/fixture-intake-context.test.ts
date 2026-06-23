@@ -36,6 +36,18 @@ describe("fixture intake context", () => {
     expect(lines.some((line) => line.includes("FLC220"))).toBe(true);
   });
 
+  it("appends persisted project context lines after schedule evidence", () => {
+    const lines = intakeScheduleEvidenceLines({
+      ...weefFixture,
+      projectContextLines: [
+        "123 Buckingham Palace Road lighting notes: Exterior projectors to use black finish unless scheduled otherwise.",
+      ],
+    });
+
+    expect(lines.some((line) => line.startsWith("Project context:"))).toBe(true);
+    expect(lines.join("\n")).toContain("black finish");
+  });
+
   it("builds WE-EF api pdf search queries from intake", () => {
     const queries = intakeDrivenSearchQueries({
       fixture: weefFixture,

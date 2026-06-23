@@ -3,6 +3,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { POST } from "@/app/api/jobs/fixture-schedule-extraction/route";
 import { processFixtureScheduleExtractionRun } from "@/lib/services/fixtureScheduleExtraction.service";
 
+vi.mock("@/lib/env", () => ({
+  ensureOpenAiApiKeyAvailable: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock("@/lib/services/fixtureScheduleExtraction.service", () => ({
   processFixtureScheduleExtractionRun: vi.fn(),
 }));

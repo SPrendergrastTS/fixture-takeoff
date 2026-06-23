@@ -16,6 +16,7 @@ import {
   isOemEvidenceComplete,
   isQualifyingProductPageUrl,
 } from "@/lib/services/spec-searcher/evidence-drilldown";
+import { resolveProductFamily } from "@/lib/services/spec-searcher/product-family";
 
 export function buildResolvedFixture(input: {
   fixture: SpecSearchInput;
@@ -24,6 +25,7 @@ export function buildResolvedFixture(input: {
   source?: FetchedSource | null;
   specSheetUrl?: string;
   productPageUrl?: string;
+  productImageUrl?: string;
   guide?: OrderingGuide | null;
   orderingGuidePageNumbers?: number[];
   validation: ModelValidationResult;
@@ -32,7 +34,7 @@ export function buildResolvedFixture(input: {
   rejectedSources: string[];
   officialSource: boolean;
 }): ResolvedFixture {
-  let specSheetUrl =
+  const specSheetUrl =
     input.specSheetUrl ??
     (input.source?.mimeType === "application/pdf" ? input.source.url : undefined);
   let productPageUrl =
@@ -92,6 +94,14 @@ export function buildResolvedFixture(input: {
   );
 
   const finalModelNumber = input.validation.finalTokens.join(" ").trim() || undefined;
+  const productFamily = resolveProductFamily({
+    guide: input.guide,
+    fixture: input.fixture,
+    source: input.source,
+    evidence: input.evidence,
+    productPageUrl,
+    manufacturer: input.manufacturer,
+  });
 
   return {
     fixtureId: input.fixture.fixtureId,
@@ -99,9 +109,10 @@ export function buildResolvedFixture(input: {
     status,
     manufacturer: input.manufacturer,
     manufacturerDomain: input.manufacturerDomain ?? undefined,
-    productFamily: input.guide?.productFamily,
+    productFamily,
     specSheetUrl,
     productPageUrl,
+    productImageUrl: input.productImageUrl ?? input.fixture.productImageUrl,
     finalModelNumber,
     modelNumberRaw: input.fixture.modelNumberRaw,
     unresolvedPlaceholders: input.validation.unresolvedPlaceholders,

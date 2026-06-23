@@ -3,6 +3,7 @@
  */
 
 import { isLeanFixturePipelineEnabled } from "@/lib/services/fixturePipelineMode.service";
+import { getKeyVaultService, isKeyVaultConfigured } from "@/lib/services/keyVault.service";
 
 export class MissingEnvError extends Error {
   readonly envVar: string;
@@ -22,23 +23,66 @@ function readTrimmed(name: string): string | null {
   return t.length > 0 ? t : null;
 }
 
-export function getOpenAiApiKey(): string {
-  const v = readTrimmed("OPENAI_API_KEY");
-  if (!v) {
+const DEFAULT_OPENAI_KEY_VAULT_SECRET_NAME = "procurement-openai-key";
+const DEFAULT_OPENAI_KEY_CACHE_TTL_MS = 5 * 60 * 1000;
+
+let cachedOpenAiApiKey: { value: string; expiresAt: number } | null = null;
+let pendingOpenAiApiKey: Promise<string> | null = null;
+
+function getOpenAiKeyVaultSecretName(): string {
+  return readTrimmed("AZURE_KEY_VAULT_OPENAI_SECRET_NAME") ?? DEFAULT_OPENAI_KEY_VAULT_SECRET_NAME;
+}
+
+function getOpenAiKeyCacheTtlMs(): number {
+  const raw = readTrimmed("AZURE_KEY_VAULT_OPENAI_CACHE_TTL_MS");
+  if (!raw) return DEFAULT_OPENAI_KEY_CACHE_TTL_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_OPENAI_KEY_CACHE_TTL_MS;
+  return parsed;
+}
+
+export async function getOpenAiApiKey(): Promise<string> {
+  if (!isKeyVaultConfigured()) {
     throw new MissingEnvError(
-      "OPENAI_API_KEY",
-      "Set this on the Next.js server for extraction and manufacturer enrichment."
+      "AZURE_KEY_VAULT_NAME",
+      "Configure Azure Key Vault for the OpenAI secret."
     );
   }
-  return v;
+
+  const now = Date.now();
+  if (cachedOpenAiApiKey && cachedOpenAiApiKey.expiresAt > now) {
+    return cachedOpenAiApiKey.value;
+  }
+
+  pendingOpenAiApiKey ??= getKeyVaultService().getSecret(getOpenAiKeyVaultSecretName()).then((value) => {
+    cachedOpenAiApiKey = {
+      value,
+      expiresAt: Date.now() + getOpenAiKeyCacheTtlMs(),
+    };
+    return value;
+  });
+
+  try {
+    return await pendingOpenAiApiKey;
+  } finally {
+    pendingOpenAiApiKey = null;
+  }
+}
+
+export async function ensureOpenAiApiKeyAvailable(): Promise<void> {
+  await getOpenAiApiKey();
 }
 
 export function getOpenAiApiKeyOptional(): string | null {
-  return readTrimmed("OPENAI_API_KEY");
+  if (!cachedOpenAiApiKey || cachedOpenAiApiKey.expiresAt <= Date.now()) return null;
+  return cachedOpenAiApiKey.value;
 }
 
+// This is an intent/configuration check, not a permission to skip AI work.
+// Required OpenAI steps must call getOpenAiApiKey()/ensureOpenAiApiKeyAvailable()
+// so Key Vault or OpenAI failures surface as hard errors.
 export function isOpenAiConfigured(): boolean {
-  return getOpenAiApiKeyOptional() !== null;
+  return isKeyVaultConfigured();
 }
 
 /**
@@ -74,6 +118,3 @@ export function getFixtureScheduleJobSecret(): string | null {
   return readTrimmed("FIXTURE_SCHEDULE_JOB_SECRET");
 }
 
-export function getDatabaseUrl(): string | null {
-  return readTrimmed("DATABASE_URL");
-}

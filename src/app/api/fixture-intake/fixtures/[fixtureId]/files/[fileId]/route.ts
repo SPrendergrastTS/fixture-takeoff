@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 
-import { isRemoteFixtureIntakeConfigured } from "@/lib/fixture-intake/proxy";
 import {
   deleteLocalFixtureFile,
   getLocalFixtureFileBytes,
@@ -8,24 +7,20 @@ import {
 } from "@/lib/services/fixture-intake-local/intake-api.service";
 
 export async function GET(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ fixtureId: string; fileId: string }> }
 ) {
   const { fixtureId, fileId } = await context.params;
 
-  if (isRemoteFixtureIntakeConfigured()) {
-    return NextResponse.json(
-      { error: "Fixture files are not available for remote intake yet." },
-      { status: 501 }
-    );
-  }
-
   try {
+    const url = new URL(req.url);
+    const disposition = url.searchParams.get("inline") === "1" ? "inline" : "attachment";
     const file = await getLocalFixtureFileBytes(fixtureId, fileId);
     return new NextResponse(new Uint8Array(file.bytes), {
       headers: {
         "Content-Type": file.contentType || "application/octet-stream",
-        "Content-Disposition": `attachment; filename="${encodeURIComponent(file.filename)}"`,
+        "Content-Disposition": `${disposition}; filename="${encodeURIComponent(file.filename)}"`,
+        "Cache-Control": "no-store",
       },
     });
   } catch (error) {
@@ -42,13 +37,6 @@ export async function DELETE(
   context: { params: Promise<{ fixtureId: string; fileId: string }> }
 ) {
   const { fixtureId, fileId } = await context.params;
-
-  if (isRemoteFixtureIntakeConfigured()) {
-    return NextResponse.json(
-      { error: "Fixture files are not available for remote intake yet." },
-      { status: 501 }
-    );
-  }
 
   try {
     deleteLocalFixtureFile(fixtureId, fileId);

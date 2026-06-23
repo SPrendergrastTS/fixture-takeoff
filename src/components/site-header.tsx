@@ -1,6 +1,5 @@
 "use client"
 
-import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 
@@ -17,9 +16,9 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 
 function pageTitle(pathname: string) {
   if (/^\/[^/]+\/review$/.test(pathname)) return "Review schedule"
+  if (pathname === "/") return "Intake"
   if (pathname === "/settings") return "Settings"
-  if (pathname === "/intake") return "Intake"
-  return "Uploads"
+  return "Intake"
 }
 
 export function SiteHeader() {
@@ -40,7 +39,7 @@ export function SiteHeader() {
             {onReview ? (
               <>
                 <BreadcrumbItem>
-                  <BreadcrumbLink render={<Link href="/" />}>Uploads</BreadcrumbLink>
+                  <BreadcrumbLink render={<Link href="/" />}>Intake</BreadcrumbLink>
                 </BreadcrumbItem>
                 <BreadcrumbSeparator />
                 <BreadcrumbItem className="min-w-0">

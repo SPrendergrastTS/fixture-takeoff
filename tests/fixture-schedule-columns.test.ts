@@ -1,15 +1,17 @@
 import { describe, it, expect } from "vitest";
 
 import {
+  canonicalExtraFieldKey,
   canonicalFieldFromHeader,
   inferTagFromRawRow,
   mapRawRowToFixtureLine,
+  normalizedFixtureAttributesSchema,
   sanitizeColumnMapping,
 } from "@/schemas/fixtureScheduleColumns";
 import { mergeExtractedFixtureLines } from "@/schemas/fixtureSchedule";
 import {
   coerceFixtureScheduleLine,
-  relocateLocationFromDescription,
+  normalizeFixtureScheduleLines,
   repairCatalogConfusedLuminaireTag,
   sanitizeLuminaireTagFromScheduleFields,
 } from "@/schemas/fixtureSchedule";
@@ -24,15 +26,56 @@ describe("canonicalFieldFromHeader", () => {
   it("maps card-layout product range and luminaire code headers", () => {
     expect(canonicalFieldFromHeader("Product range")).toBe("productName");
     expect(canonicalFieldFromHeader("Range")).toBe("productName");
+    expect(canonicalFieldFromHeader("Productname")).toBe("productName");
     expect(canonicalFieldFromHeader("Luminaire code")).toBe("model");
+    expect(canonicalFieldFromHeader("Luminaires code")).toBe("model");
     expect(canonicalFieldFromHeader("Order code")).toBe("model");
+    expect(canonicalFieldFromHeader("Company:")).toBe("manufacturer");
+    expect(canonicalFieldFromHeader("Power consumptions:")).toBe("wattage");
+    expect(canonicalFieldFromHeader("Power consumption")).toBe("wattage");
+    expect(canonicalFieldFromHeader("Note")).toBe("remarks");
+    expect(canonicalFieldFromHeader("Comments:")).toBe("remarks");
+  });
+
+  it("maps luminaire output aliases to canonical lumens", () => {
+    expect(canonicalFieldFromHeader("Luminaire lumens output")).toBe("lumens");
+    expect(canonicalFieldFromHeader("Luminiare lumens output")).toBe("lumens");
+    expect(canonicalFieldFromHeader("Lumen output")).toBe("lumens");
+    expect(canonicalFieldFromHeader("Delivered lumens")).toBe("lumens");
+    expect(canonicalFieldFromHeader("Luminous flux")).toBe("lumens");
   });
 
   it("maps common drawing headers", () => {
     expect(canonicalFieldFromHeader("Catalog #")).toBe("model");
     expect(canonicalFieldFromHeader("Mount")).toBe("mounting");
     expect(canonicalFieldFromHeader("W/FT")).toBe("wattsPerFoot");
+    expect(canonicalFieldFromHeader("Efficacy")).toBeNull();
+    expect(canonicalExtraFieldKey("Efficacy")).toBe("Efficacy");
+    expect(canonicalFieldFromHeader("Colour rendering (CRI)")).toBeNull();
+    expect(canonicalExtraFieldKey("Colour rendering (CRI)")).toBe("CRI");
     expect(canonicalFieldFromHeader("Load")).toBe("load");
+  });
+});
+
+describe("normalizedFixtureAttributesSchema", () => {
+  it("preserves canonical physical attributes", () => {
+    const parsed = normalizedFixtureAttributesSchema.parse({
+      diameter: "52mm",
+      height: "70mm",
+      cutOutRequired: "44mm",
+      recessDepth: "52mm",
+      spikeLength: "505mm",
+      weight: "0.825kg",
+    });
+
+    expect(parsed).toMatchObject({
+      diameter: "52mm",
+      height: "70mm",
+      cutOutRequired: "44mm",
+      recessDepth: "52mm",
+      spikeLength: "505mm",
+      weight: "0.825kg",
+    });
   });
 });
 
@@ -77,6 +120,59 @@ describe("mergeExtractedFixtureLines", () => {
     expect(merged).toHaveLength(2);
     expect(merged.find((l) => l.tag === "L1A")?.manufacturer).toBe("Peerless");
     expect(merged.find((l) => l.tag === "L1A")?.model).toBe("OPM4");
+  });
+
+  it("consolidates synonymous extra fields while merging sources", () => {
+    const merged = mergeExtractedFixtureLines(
+      [
+        {
+          tag: "L1A",
+          quantity: 1,
+          extraFields: {
+            IP: "66",
+            "Colour rendering (CRI)": "80+",
+          },
+        },
+      ],
+      [
+        {
+          tag: "L1A",
+          quantity: 1,
+          extraFields: {
+            "IP rating": "IP66",
+            "Colour rendering": "80+ CRI",
+          },
+        },
+      ]
+    );
+
+    expect(merged[0]?.extraFields).toEqual({ IP: "IP66", CRI: "80+" });
+  });
+});
+
+describe("normalizeFixtureScheduleLines", () => {
+  it("consolidates duplicate extra-field concepts when duplicate tags merge", () => {
+    const normalized = normalizeFixtureScheduleLines([
+      {
+        tag: "L1A",
+        quantity: 1,
+        extraFields: {
+          "IP rating": "66",
+          "Colour rendering (CRI)": "80+",
+        },
+      },
+      {
+        tag: "L1A",
+        quantity: 1,
+        extraFields: {
+          IP: "IP66",
+          CRI: "80+ CRI",
+        },
+      },
+    ]);
+
+    expect(normalized.lines).toHaveLength(1);
+    expect(normalized.lines[0]?.extraFields).toEqual({ IP: "IP66", CRI: "80+" });
   });
 });
 
@@ -138,11 +234,11 @@ describe("coerceFixtureScheduleLine", () => {
 
   it("puts unknown columns in extraFields", () => {
     const mapped = mapRawRowToFixtureLine(
-      { Type: "L2B", "IP Rating": "65" },
+      { Type: "L2B", "IP Rating": "65", "Colour rendering (CRI)": "90" },
       { tag: "Type" }
     );
     expect(mapped.tag).toBe("L2B");
-    expect(mapped.extraFields).toEqual({ "IP Rating": "65" });
+    expect(mapped.extraFields).toEqual({ IP: "IP65", CRI: "90" });
   });
 });
 

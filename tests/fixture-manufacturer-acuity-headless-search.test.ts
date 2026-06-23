@@ -13,6 +13,8 @@ import {
 } from "@/lib/services/fixtureManufacturerHeadlessDiscovery";
 import { oemProductUrlPlausible } from "@/lib/services/fixtureManufacturerWeb.service";
 
+const liveIt = process.env.RUN_LIVE_OEM_TESTS === "1" ? it : it.skip;
+
 describe("fixtureManufacturerAcuityHeadlessSearch", () => {
   it("builds Coveo hash search URLs", () => {
     expect(acuitySiteSearchUrl("opm4")).toBe(
@@ -87,7 +89,7 @@ describe("fixtureManufacturerAcuityHeadlessSearch", () => {
       expect(result.reason).toMatch(/disabled|HEADLESS_RESCUE|Headless/i);
     });
 
-    it(
+    liveIt(
       "finds OPM4 Open LED Suspended via Acuity site search",
       async () => {
         process.env.HEADLESS_RESCUE_ENABLED = "1";

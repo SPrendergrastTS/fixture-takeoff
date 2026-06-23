@@ -1,34 +1,10 @@
 import { NextResponse } from "next/server";
 
-import { readManufacturerUrlHeadless } from "@/lib/services/fixtureManufacturerHeadlessBrowse.service";
 import {
-  fetchDocumentWithCap,
-  hostnameFromUrl,
-  normalizeWeEfSpecSheetPdfUrl,
-  safeHttpsUrl,
-} from "@/lib/services/fixtureManufacturerWeb.service";
-
-async function fetchSpecSheetPdfBytes(url: string): Promise<Buffer | null> {
-  const fetched = await fetchDocumentWithCap(url);
-  if (fetched.kind === "pdf") {
-    return fetched.bytes;
-  }
-
-  const host = hostnameFromUrl(url);
-  if (!host || (fetched.kind !== "blocked" && fetched.kind !== "error")) {
-    return null;
-  }
-
-  const headless = await readManufacturerUrlHeadless({
-    url,
-    allowedDomains: [host],
-  });
-  if (headless.kind === "pdf" && headless.bytes?.length) {
-    return Buffer.from(headless.bytes);
-  }
-
-  return null;
-}
+  fetchSpecSheetPdfBytes,
+  normalizeSpecSheetPdfUrl,
+  specSheetFileNameFromUrl,
+} from "@/lib/services/fixture-intake/spec-sheet-pdf.service";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -38,7 +14,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Missing spec sheet url." }, { status: 400 });
   }
 
-  const safe = normalizeWeEfSpecSheetPdfUrl(safeHttpsUrl(specUrl) ?? specUrl);
+  const safe = normalizeSpecSheetPdfUrl(specUrl);
   if (!safe) {
     return NextResponse.json({ error: "Invalid spec sheet url." }, { status: 400 });
   }
@@ -49,12 +25,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Could not fetch spec sheet PDF." }, { status: 502 });
     }
 
-    const fileName =
-      safe
-        .split("/")
-        .pop()
-        ?.replace(/\?.*$/, "")
-        .replace(/[^\w.-]+/g, "_") || "spec-sheet.pdf";
+    const fileName = specSheetFileNameFromUrl(safe);
 
     return new NextResponse(new Uint8Array(bytes), {
       status: 200,

@@ -1,47 +1,42 @@
 import { NextResponse } from "next/server";
+import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
 
-import { isRemoteFixtureIntakeConfigured } from "@/lib/fixture-intake/proxy";
 import {
-  getLocalIntakeDocumentBytes,
-  listLocalIntakeDocuments,
-  LocalIntakeError,
-} from "@/lib/services/fixture-intake-local/intake-api.service";
+  getLocalIntakeDocumentFileStreamFast,
+  LocalIntakeReadError,
+} from "@/lib/services/fixture-intake-local/intake-read.service";
 
 export async function GET(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ documentId: string }> }
 ) {
   const { documentId } = await context.params;
 
-  if (isRemoteFixtureIntakeConfigured()) {
-    return NextResponse.json(
-      { error: "Document download is not available for remote intake yet." },
-      { status: 501 }
-    );
-  }
-
   try {
-    const documents = await listLocalIntakeDocuments();
-    const match = documents.find((entry) => entry.document.id === documentId);
-    if (!match) {
-      return NextResponse.json({ error: "Document not found." }, { status: 404 });
-    }
+    const { document, path, size } = await getLocalIntakeDocumentFileStreamFast(documentId);
+    const filename = document.filename;
+    const contentType = document.contentType || "application/octet-stream";
+    const disposition = new URL(req.url).searchParams.get("inline") === "1" ? "inline" : "attachment";
+    const stream = Readable.toWeb(createReadStream(path)) as ReadableStream<Uint8Array>;
 
-    const bytes = await getLocalIntakeDocumentBytes(documentId);
-    const filename = match.document.filename;
-    const contentType = match.document.contentType || "application/octet-stream";
-
-    return new NextResponse(new Uint8Array(bytes), {
+    return new Response(stream, {
       headers: {
         "Content-Type": contentType,
-        "Content-Disposition": `attachment; filename="${encodeURIComponent(filename)}"`,
+        "Content-Length": String(size),
+        "Content-Disposition": `${disposition}; filename="${safeDownloadFilename(filename)}"`,
+        "Cache-Control": "private, max-age=3600",
       },
     });
   } catch (error) {
-    if (error instanceof LocalIntakeError) {
+    if (error instanceof LocalIntakeReadError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
     const message = error instanceof Error ? error.message : "Download failed.";
     return NextResponse.json({ error: message }, { status: 500 });
   }
+}
+
+function safeDownloadFilename(filename: string): string {
+  return filename.split(/[\\/]/).pop()?.replace(/["\r\n]/g, "_") || "document";
 }

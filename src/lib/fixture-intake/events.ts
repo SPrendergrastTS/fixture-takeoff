@@ -1,9 +1,12 @@
+import type { IntakeDocument } from "@/lib/fixture-intake/types";
+
 export type IntakeUploadPayload = {
   projectName?: string;
   files: File[];
 };
 
 const INTAKE_DOCUMENTS_CHANGED = "fixture-intake:documents-changed";
+const INTAKE_DOCUMENT_RENAMED = "fixture-intake:document-renamed";
 const INTAKE_UPLOAD_DIALOG_OPEN = "fixture-intake:upload-dialog-open";
 const INTAKE_UPLOAD_SUBMIT = "fixture-intake:upload-submit";
 const INTAKE_AGENT_ACTIVITY_CHANGED = "fixture-intake:agent-activity-changed";
@@ -24,25 +27,31 @@ export function notifyIntakeAgentStopped(documentId: string) {
   window.dispatchEvent(new CustomEvent(INTAKE_AGENT_ACTIVITY_CHANGED));
 }
 
-export function isIntakeAgentRunning(documentId: string): boolean {
-  return runningAgents.has(documentId);
-}
-
-export function subscribeIntakeAgentActivity(listener: () => void) {
-  if (typeof window === "undefined") return () => undefined;
-  window.addEventListener(INTAKE_AGENT_ACTIVITY_CHANGED, listener);
-  return () => window.removeEventListener(INTAKE_AGENT_ACTIVITY_CHANGED, listener);
-}
-
 export function notifyIntakeDocumentsChanged() {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(INTAKE_DOCUMENTS_CHANGED));
+}
+
+export function notifyIntakeDocumentRenamed(document: IntakeDocument) {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent<IntakeDocument>(INTAKE_DOCUMENT_RENAMED, {
+    detail: document,
+  }));
 }
 
 export function subscribeIntakeDocumentsChanged(listener: () => void) {
   if (typeof window === "undefined") return () => undefined;
   window.addEventListener(INTAKE_DOCUMENTS_CHANGED, listener);
   return () => window.removeEventListener(INTAKE_DOCUMENTS_CHANGED, listener);
+}
+
+export function subscribeIntakeDocumentRenamed(listener: (document: IntakeDocument) => void) {
+  if (typeof window === "undefined") return () => undefined;
+  const handle = (event: Event) => {
+    listener((event as CustomEvent<IntakeDocument>).detail);
+  };
+  window.addEventListener(INTAKE_DOCUMENT_RENAMED, handle);
+  return () => window.removeEventListener(INTAKE_DOCUMENT_RENAMED, handle);
 }
 
 export function openIntakeUploadDialog() {

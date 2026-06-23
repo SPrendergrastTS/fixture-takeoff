@@ -431,7 +431,7 @@ export function mergePriorManufacturerEnrichment(
   base.orderingGuideColumns =
     base.orderingGuideColumns?.length ? base.orderingGuideColumns : prior.orderingGuideColumns;
 
-  if (!hasFilledFieldValues(base.filledFields, base.filledExtraFields)) {
+  if (!hasFilledFieldValues(base.filledFields, base.filledExtraFields, base.oemAdditionalFields)) {
     base.filledFields = prior.filledFields ?? base.filledFields;
     base.filledExtraFields = prior.filledExtraFields ?? base.filledExtraFields;
     base.oemAdditionalFields = prior.oemAdditionalFields ?? base.oemAdditionalFields;
@@ -481,7 +481,11 @@ export function resolveManufacturerVerificationStatus(input: {
   const enriched = complementManufacturerUrls(input.enrichment);
   restoreSpecUrlsFromProof(enriched);
   const snap = manufacturerProofSnapshot(enriched);
-  const hasFilled = hasFilledFieldValues(enriched.filledFields, enriched.filledExtraFields);
+  const hasFilled = hasFilledFieldValues(
+    enriched.filledFields,
+    enriched.filledExtraFields,
+    enriched.oemAdditionalFields
+  );
   const nearSpecVerified =
     (input.catalogEval?.tier === "near" || input.catalogEval?.tier === "configurable") &&
     snap.hasSpecPrimary &&

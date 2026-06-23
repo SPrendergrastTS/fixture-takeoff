@@ -244,3 +244,78 @@ model FixtureIntakeModelConfigureResult {
   updatedAt  DateTime          @updatedAt
   createdAt  DateTime          @default(now())
 }
+
+/// Local MVP bid link/decision state for one uploaded bid document against one basis spec.
+model FixtureIntakeBidLink {
+  specDocumentId String
+  bidDocumentId  String
+  linkJson       String
+  uploadedAt     String
+  updatedAt      DateTime @updatedAt
+  createdAt      DateTime @default(now())
+
+  @@id([specDocumentId, bidDocumentId])
+  @@index([specDocumentId, uploadedAt])
+  @@index([bidDocumentId])
+}
+
+/// Durable background run history for project/bid intake and refresh processing.
+model FixtureIntakeRun {
+  id                String    @id
+  targetKind        String
+  mode              String
+  status            String    @default("queued")
+  step              String    @default("queued")
+  documentId        String?
+  projectDocumentId String?
+  bidDocumentId     String?
+  inputSummaryJson  String    @default("{}")
+  resultSummaryJson String?
+  errorMessage      String?
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  updatedAt         DateTime  @updatedAt
+  createdAt         DateTime  @default(now())
+
+  files FixtureIntakeFile[]
+
+  @@index([documentId, createdAt])
+  @@index([projectDocumentId, createdAt])
+  @@index([bidDocumentId, createdAt])
+  @@index([status, createdAt])
+}
+
+/// Normalized source-file inventory attached to a fixture intake run.
+model FixtureIntakeFile {
+  id               String   @id
+  runId            String
+  run              FixtureIntakeRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  documentId       String?
+  role             String
+  filename         String
+  contentType      String?
+  sizeBytes        Int
+  sourcePath       String?
+  storedPath       String?
+  extractionStatus String   @default("queued")
+  warningsJson     String   @default("[]")
+  updatedAt        DateTime @updatedAt
+  createdAt        DateTime @default(now())
+
+  @@index([runId])
+  @@index([documentId])
+}
+
+/// Durable question register generated from unresolved project and bidder validation gaps.
+model ProcurementQuestion {
+  id                String   @id
+  projectDocumentId String
+  dedupeKey         String
+  status            String   @default("open")
+  questionJson      String
+  updatedAt         DateTime @updatedAt
+  createdAt         DateTime @default(now())
+
+  @@unique([projectDocumentId, dedupeKey])
+  @@index([projectDocumentId, status])
+}

@@ -53,6 +53,6 @@ describe("processSearchCandidate URL-only acceptance", () => {
       "https://designlightprojects.co.uk/downloads/specs/lp-ms-12.pdf"
     );
     expect(accumulator.specSheetUrl).toBeUndefined();
-    expect(accumulator.productPageUrl).toContain("light-projects-mini-spot");
+    expect(accumulator.productPageUrl).toContain("ledstar-ultimate-mini-spotlight");
   });
 });

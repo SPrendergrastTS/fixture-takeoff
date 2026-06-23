@@ -47,6 +47,12 @@ describe("lean fixture pipeline", () => {
     const search = await runSpecSearcher({
       projectId: "lean-test",
       fixtures: buildSpecSearchInputs(handoff),
+      options: {
+        fastBatchMode: true,
+        maxHeadlessPdfAttempts: 0,
+        requireOfficialSource: false,
+        useOpenAiWebSearchFallback: false,
+      },
     });
     const preview = buildLeanFixturePreview({ handoff, search });
 

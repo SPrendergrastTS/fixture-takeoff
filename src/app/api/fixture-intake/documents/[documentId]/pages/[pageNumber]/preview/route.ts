@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { isRemoteFixtureIntakeConfigured } from "@/lib/fixture-intake/proxy";
+import { getCachedPreviewBytes } from "@/lib/fixture-intake/preview-response-cache";
 import { renderPdfPageFromBytes } from "@/lib/services/fixtureScheduleAgent/pdfPageRender.service";
 import {
   getLocalIntakeDocumentBytes,
@@ -19,27 +19,28 @@ export async function GET(
     return NextResponse.json({ error: "Invalid page number." }, { status: 400 });
   }
 
-  if (isRemoteFixtureIntakeConfigured()) {
-    return NextResponse.json(
-      { error: "Page previews are only available for local intake documents." },
-      { status: 501 }
-    );
-  }
-
   const renderOptions =
     size === "large"
       ? { maxPixelWidth: 1600, dpi: 150 }
       : { maxPixelWidth: 960, dpi: 120 };
 
   try {
-    const bytes = await getLocalIntakeDocumentBytes(documentId);
-    const png = await renderPdfPageFromBytes(new Uint8Array(bytes), pageNumber, renderOptions);
+    const preview = await getCachedPreviewBytes(
+      "fixture-intake:document-page-preview",
+      `${documentId}:${pageNumber}:${size === "large" ? "large" : "default"}`,
+      async () => {
+        const bytes = await getLocalIntakeDocumentBytes(documentId);
+        return renderPdfPageFromBytes(new Uint8Array(bytes), pageNumber, renderOptions);
+      },
+      { maxEntries: 96, ttlMs: 24 * 60 * 60 * 1000 }
+    );
 
-    return new NextResponse(new Uint8Array(png), {
+    return new NextResponse(new Uint8Array(preview.bytes), {
       status: 200,
       headers: {
         "Content-Type": "image/png",
         "Cache-Control": "private, max-age=86400",
+        "X-Preview-Cache": preview.cacheStatus,
       },
     });
   } catch (error) {

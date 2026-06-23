@@ -44,6 +44,7 @@ next-env.d.ts
 
 # local uploads (filestore)
 /storage/
+/public/_takeoff/
 
 # generated Prisma client (output path in prisma/schema.prisma)
 /src/generated/prisma/

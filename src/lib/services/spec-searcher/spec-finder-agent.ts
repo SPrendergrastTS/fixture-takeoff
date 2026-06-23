@@ -8,7 +8,6 @@ import { detectOrderingGuidePageNumbers } from "@/lib/services/fixtureManufactur
 import { extractSpecFacts } from "@/lib/services/spec-searcher/spec-extractor";
 import { rankSearchResults, guessResultSourceType } from "@/lib/services/spec-searcher/result-ranker";
 import { searchManufacturerSourcesWithOpenAi } from "@/lib/services/spec-searcher/openai-web-search";
-import { isOpenAiConfigured } from "@/lib/env";
 import { resolveOfficialManufacturerSite } from "@/lib/services/openAiFixtureManufacturerEnrich.service";
 import { lightProjectsDirectUrlGuesses, prudentialDirectSpecUrlGuesses } from "@/lib/services/fixtureManufacturerDeterministicSearch.service";
 import { resolveSpecSheetViaLlmBrowse } from "@/lib/services/fixtureManufacturerLlmBrowse.service";
@@ -46,12 +45,12 @@ import { InMemorySpecSearcherCache } from "@/lib/services/spec-searcher/cache";
 import { mapWithConcurrency } from "@/lib/services/spec-searcher/concurrency";
 import { createNoOpWebSearchProvider } from "@/lib/services/spec-searcher/web-search-provider";
 import { scoreResolutionConfidence } from "@/lib/services/spec-searcher/confidence-scorer";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import type {
   FetchedSource,
   OrderingGuide,
   SearchAttempt,
   SearchResult,
-  SpecEvidence,
   SpecFindBatchResult,
   SpecFindResult,
   SpecFindStatus,
@@ -106,16 +105,17 @@ export async function runSpecFinder(input: {
     options.maxConcurrency,
     async (fixture) => {
       const tag = fixture.tag?.trim() || fixture.fixtureId;
-      await runtime.onProgress?.({
+      try {
+        await runtime.onProgress?.({
         fixtureId: fixture.fixtureId,
         tag,
         phase: "searching",
         detail: "Planning OEM search queries…",
       });
 
-      const result = await findOneFixture(fixture, options, provider, cache, fetchSource);
+        const result = await findOneFixture(fixture, options, provider, cache, fetchSource);
 
-      await runtime.onProgress?.({
+        await runtime.onProgress?.({
         fixtureId: fixture.fixtureId,
         tag,
         phase:
@@ -125,17 +125,33 @@ export async function runSpecFinder(input: {
               ? "validating"
               : "done",
         detail:
-          result.status === "found"
+          result.failureReason ??
+          (result.status === "found"
             ? "Spec sheet located"
             : result.status === "partial"
               ? "Partial OEM evidence"
               : result.status === "not_found"
                 ? "No OEM spec found"
-                : "Needs review",
+                : "Needs review"),
         result,
       });
 
-      return result;
+        return result;
+      } catch (error) {
+        if (isAbortErrorLike(error)) throw error;
+        rethrowIfKeyVaultSecretError(error);
+        if (isOpenAiCredentialError(error)) throw error;
+
+        const result = buildSpecFindFailureResult(fixture, error);
+        await runtime.onProgress?.({
+          fixtureId: fixture.fixtureId,
+          tag,
+          phase: "error",
+          detail: result.failureReason,
+          result,
+        });
+        return result;
+      }
     }
   );
 
@@ -176,6 +192,63 @@ export async function runSpecFinder(input: {
   };
 }
 
+function isAbortErrorLike(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function isOpenAiCredentialError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /OpenAI .*HTTP (401|403)|OpenAI API key|Azure Key Vault/i.test(error.message);
+}
+
+function buildSpecFindFailureResult(
+  fixture: SpecSearchInput,
+  error: unknown
+): SpecFindResult {
+  const tag = fixture.tag?.trim() || fixture.fixtureId;
+  const manufacturer =
+    fixture.manufacturerNormalized?.trim() ||
+    fixture.manufacturerRaw?.trim() ||
+    "Unknown manufacturer";
+  const reason = specFindFailureReason(tag, error);
+  const query = [manufacturer, fixture.modelNumberRaw, fixture.description]
+    .filter((part) => part?.trim())
+    .join(" ")
+    .trim();
+
+  return {
+    fixtureId: fixture.fixtureId,
+    tag: fixture.tag,
+    status: "not_found",
+    manufacturer,
+    searchAttempts: [
+      {
+        query: query || tag,
+        source: "spec-find-error",
+        results: [],
+        timestamp: new Date().toISOString(),
+        success: false,
+        notes: reason,
+      },
+    ],
+    rejectedSources: [],
+    evidence: [],
+    confidence: {
+      score: 0,
+      label: "needs_review",
+      factors: [reason],
+    },
+    officialSource: false,
+    failureReason: reason,
+  };
+}
+
+function specFindFailureReason(tag: string, error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const message = raw.trim() || "Unknown spec-find error.";
+  return `Spec find failed for ${tag}: ${message}`;
+}
+
 export function isOfficialManufacturerDomain(
   sourceDomain: string,
   manufacturer: string,
@@ -209,7 +282,7 @@ export async function findOneFixture(
   const cachedDomain = await cache.getManufacturerDomain(manufacturerResolution.manufacturer);
   let manufacturerDomain = cachedDomain ?? manufacturerResolution.domain;
 
-  if (!manufacturerDomain && options.useOpenAiWebSearchFallback && isOpenAiConfigured()) {
+  if (!manufacturerDomain && options.useOpenAiWebSearchFallback) {
     const site = await resolveOfficialManufacturerSite(manufacturerResolution.manufacturer);
     if (site?.officialDomain) {
       manufacturerDomain = site.officialDomain.replace(/^www\./, "");
@@ -296,13 +369,45 @@ export async function findOneFixture(
 
   if (options.fastBatchMode) {
     await tryPriorityDirectSpecUrls({ ...intakeResearchInput, fastLimit: 8 });
-    if (!isOemEvidenceComplete(acc) && options.useOpenAiWebSearchFallback && isOpenAiConfigured()) {
+    if (!isOemEvidenceComplete(acc)) {
+      for (const pageUrl of guessProductPageUrls(fixture, manufacturerDomain).slice(0, 3)) {
+        acc.productPageUrl = acc.productPageUrl ?? pageUrl;
+        const drilled = await drillSpecSheetFromProductPage({
+          fixture,
+          productPageUrl: pageUrl,
+          manufacturer: manufacturerResolution.manufacturer,
+          manufacturerDomain,
+          rankTokens,
+          allowedDomains,
+          fetchOfficial,
+          useLlmBrowse: false,
+        });
+        if (!drilled?.source || !drilled.specSheetUrl) continue;
+        const applied = await applyValidatedSource({
+          ...applyBase,
+          workingSource: drilled.source,
+          productPageUrl: pageUrl,
+          specSheetUrl: drilled.specSheetUrl,
+        });
+        if (applied) {
+          searchAttempts.push({
+            query: `fast-batch-product-page-drill:${pageUrl}`,
+            source: "deterministic-oem",
+            results: [],
+            timestamp: new Date().toISOString(),
+            success: true,
+            notes: drilled.notes ?? "Spec PDF resolved from product page before OpenAI search.",
+          });
+        }
+        if (isOemEvidenceComplete(acc)) break;
+      }
+    }
+    if (!isOemEvidenceComplete(acc) && options.useOpenAiWebSearchFallback) {
       await runIntakeOpenAiSpecSearch(intakeResearchInput);
     }
     if (
       !isOemEvidenceComplete(acc) &&
       options.useOpenAiWebSearchFallback &&
-      isOpenAiConfigured() &&
       fixture.referenceImagePng &&
       fixture.referenceImagePng.length > 0
     ) {
@@ -311,7 +416,7 @@ export async function findOneFixture(
         imagePng: Buffer.from(fixture.referenceImagePng),
       });
     }
-  } else if (options.useOpenAiWebSearchFallback && isOpenAiConfigured()) {
+  } else if (options.useOpenAiWebSearchFallback) {
     await runIntakeFirstSpecResearch(intakeResearchInput);
   }
 
@@ -343,8 +448,7 @@ export async function findOneFixture(
 
   if (
     !isOemEvidenceComplete(acc) &&
-    options.useOpenAiWebSearchFallback &&
-    isOpenAiConfigured()
+    options.useOpenAiWebSearchFallback
   ) {
     ranked = await mergeOpenAiWebSearchResults({
       fixture,
@@ -366,8 +470,9 @@ export async function findOneFixture(
     maxFetched: options.maxFetchedSourcesPerFixture,
   });
   const isLightProjects =
-    (manufacturerDomain ?? "").replace(/^www\./, "").toLowerCase() ===
-    "designlightprojects.co.uk";
+    ["lightprojects.co.uk", "designlightprojects.co.uk"].includes(
+      (manufacturerDomain ?? "").replace(/^www\./, "").toLowerCase()
+    );
 
   const tryCandidateUrl = async (url: string): Promise<void> => {
     if (isOemEvidenceComplete(acc)) return;
@@ -394,8 +499,7 @@ export async function findOneFixture(
   if (
     !options.fastBatchMode &&
     !isOemEvidenceComplete(acc) &&
-    options.useOpenAiWebSearchFallback &&
-    isOpenAiConfigured()
+    options.useOpenAiWebSearchFallback
   ) {
     ranked = await mergeOpenAiWebSearchResults({
       fixture,
@@ -427,8 +531,7 @@ export async function findOneFixture(
 
   if (
     !isOemEvidenceComplete(acc) &&
-    options.useOpenAiWebSearchFallback &&
-    isOpenAiConfigured()
+    options.useOpenAiWebSearchFallback
   ) {
     await runLlmBrowseSpecRescue({
       fixture,
@@ -458,7 +561,7 @@ export async function findOneFixture(
       out.push(trimmed);
     };
     add(acc.productPageUrl);
-    for (const candidate of candidates) add(candidate.url);
+    for (const candidate of candidates) add(searchResultUrl(candidate));
     for (const url of guessProductPageUrls(fixture, manufacturerDomain)) add(url);
     return out;
   };
@@ -476,7 +579,7 @@ export async function findOneFixture(
         rankTokens,
         allowedDomains,
         fetchOfficial,
-        useLlmBrowse: options.useOpenAiWebSearchFallback && isOpenAiConfigured(),
+        useLlmBrowse: options.useOpenAiWebSearchFallback,
       });
 
       if (drilled?.source && drilled.specSheetUrl) {
@@ -591,13 +694,23 @@ function buildSpecFindResult(input: {
   rejectedSources: string[];
   officialSource: boolean;
 }): SpecFindResult {
-  const evidenceComplete = isOemEvidenceComplete(input.acc);
-  const usableSpec = hasUsableSpecEvidence(input.acc, input.fixture);
+  const acc: EvidenceAccumulator = {
+    ...input.acc,
+    productPageUrl:
+      input.acc.productPageUrl ??
+      officialProductPageFromSearchAttempts(
+        input.searchAttempts,
+        input.manufacturer,
+        input.manufacturerDomain
+      ),
+  };
+  const evidenceComplete = isOemEvidenceComplete(acc);
+  const usableSpec = hasUsableSpecEvidence(acc, input.fixture);
   const hasPartialEvidence = Boolean(
-    input.acc.specSheetUrl ||
-      input.acc.fallbackSpecSheetUrl ||
-      input.acc.productPageUrl ||
-      (input.acc.guide?.segments.length ?? 0) > 0
+    acc.specSheetUrl ||
+      acc.fallbackSpecSheetUrl ||
+      acc.productPageUrl ||
+      (acc.guide?.segments.length ?? 0) > 0
   );
 
   let status: SpecFindStatus = "not_found";
@@ -614,10 +727,12 @@ function buildSpecFindResult(input: {
   const confidence = scoreResolutionConfidence({
     fixture: input.fixture,
     manufacturerDomain: input.manufacturerDomain,
-    source: input.acc.bestSource,
-    guide: input.acc.guide,
-    evidence: input.acc.evidence,
+    source: acc.bestSource,
+    guide: acc.guide,
+    evidence: acc.evidence,
     officialSource: input.officialSource,
+    specSheetUrl: acc.specSheetUrl ?? acc.fallbackSpecSheetUrl,
+    urlOnlySpecAccepted: acc.urlOnlySpecAccepted,
   });
 
   return {
@@ -626,15 +741,41 @@ function buildSpecFindResult(input: {
     status,
     manufacturer: input.manufacturer,
     manufacturerDomain: input.manufacturerDomain,
-    ...publicSpecFindUrls(status, input.acc, usableSpec),
-    orderingGuidePreview: input.acc.guide ?? undefined,
-    orderingGuidePageNumbers: input.acc.orderingGuidePageNumbers,
+    productImageUrl: input.fixture.productImageUrl,
+    ...publicSpecFindUrls(status, acc, usableSpec),
+    orderingGuidePreview: acc.guide ?? undefined,
+    orderingGuidePageNumbers: acc.orderingGuidePageNumbers,
     searchAttempts: input.searchAttempts,
     rejectedSources: input.rejectedSources,
-    evidence: input.acc.evidence,
+    evidence: acc.evidence,
     confidence,
     officialSource: input.officialSource,
   };
+}
+
+function officialProductPageFromSearchAttempts(
+  searchAttempts: readonly SearchAttempt[],
+  manufacturer: string,
+  manufacturerDomain?: string | null
+): string | undefined {
+  for (const attempt of searchAttempts) {
+    for (const result of attempt.results) {
+      const url = searchResultUrl(result);
+      if (!url) continue;
+      if (!isQualifyingProductPageUrl(url)) continue;
+      if (!isSearchResultProductPage(result)) continue;
+      const host = hostnameFromUrl(url) ?? "";
+      if (!isOfficialManufacturerDomain(host, manufacturer, manufacturerDomain)) continue;
+      return url;
+    }
+  }
+  return undefined;
+}
+
+function isSearchResultProductPage(result: SearchResult): boolean {
+  if (result.sourceTypeGuess === "manufacturer_product_page") return true;
+  const url = searchResultUrl(result)?.toLowerCase() ?? "";
+  return /\/prod\?product=|\/products?\//i.test(url) || /\/product-ranges\//i.test(url);
 }
 
 function publicSpecFindUrls(
@@ -645,21 +786,27 @@ function publicSpecFindUrls(
   const hasGuide = (acc.guide?.segments.length ?? 0) > 0;
   const validated = usableSpec || hasGuide;
   const specUrl = acc.specSheetUrl?.trim();
+  const productPageUrl = acc.productPageUrl?.trim();
+  const bestSourceUrl =
+    typeof acc.bestSource?.url === "string" ? acc.bestSource.url.trim() : "";
+  const fetchedPdf =
+    acc.bestSource?.fetchStatus === "ok" &&
+    acc.bestSource.mimeType === "application/pdf" &&
+    bestSourceUrl === specUrl;
   const exposeSpec =
     validated &&
     status === "found" &&
-    Boolean(specUrl) &&
-    (isLikelySpecDocumentUrl(specUrl) || acc.urlOnlySpecAccepted);
+    specUrl !== undefined &&
+    (isLikelySpecDocumentUrl(specUrl) || acc.urlOnlySpecAccepted || fetchedPdf);
   const exposeProductPage =
     validated &&
     status === "found" &&
-    !exposeSpec &&
-    isQualifyingProductPageUrl(acc.productPageUrl) &&
-    Boolean(specUrl);
+    productPageUrl !== undefined &&
+    isQualifyingProductPageUrl(productPageUrl);
 
   return {
-    productPageUrl: undefined,
-    specSheetUrl: exposeSpec ? specUrl : exposeProductPage ? acc.productPageUrl : undefined,
+    productPageUrl: exposeProductPage ? productPageUrl : undefined,
+    specSheetUrl: exposeSpec ? specUrl : !exposeSpec && exposeProductPage ? productPageUrl : undefined,
     fetchedSource: exposeSpec || exposeProductPage ? acc.bestSource ?? undefined : undefined,
   };
 }
@@ -676,10 +823,27 @@ export function sanitizePersistedSpecFindResult(
   }
 
   const working: SpecFindResult = specSheetUrl === result.specSheetUrl ? result : { ...result, specSheetUrl };
+  const productPageUrl =
+    working.productPageUrl ??
+    officialProductPageFromSearchAttempts(
+      working.searchAttempts,
+      working.manufacturer,
+      working.manufacturerDomain
+    );
   const hasGuide = (working.orderingGuidePreview?.segments.length ?? 0) > 0;
+  const workingSpecSheetUrl = working.specSheetUrl?.trim();
+  const fetchedSourceUrl =
+    typeof working.fetchedSource?.url === "string" ? working.fetchedSource.url.trim() : "";
+  const fetchedPdf =
+    working.fetchedSource?.mimeType === "application/pdf" &&
+    fetchedSourceUrl === workingSpecSheetUrl;
+  const localSaveFailure = isLocalSpecSheetSaveFailure(working);
+  const hasSaveableSpecUrl =
+    workingSpecSheetUrl !== undefined &&
+    (isLikelySpecDocumentUrl(workingSpecSheetUrl) || fetchedPdf);
   const urlOnlySpec =
-    Boolean(working.specSheetUrl?.trim()) &&
-    isLikelySpecDocumentUrl(working.specSheetUrl) &&
+    workingSpecSheetUrl !== undefined &&
+    isLikelySpecDocumentUrl(workingSpecSheetUrl) &&
     !hasUsableSpecSheetText(working.fetchedSource) &&
     working.officialSource;
   const usableSpec =
@@ -688,6 +852,9 @@ export function sanitizePersistedSpecFindResult(
     urlOnlySpec;
 
   let status = working.status;
+  if (localSaveFailure && hasSaveableSpecUrl && usableSpec && working.officialSource) {
+    status = "found";
+  }
   if (status === "found" && !usableSpec) {
     status = working.searchAttempts.length > 0 ? "needs_review" : "not_found";
   }
@@ -695,7 +862,9 @@ export function sanitizePersistedSpecFindResult(
     const hadPromisingAttempt = working.searchAttempts.some(
       (attempt) => attempt.success && attempt.results.length > 0
     );
-    if (status === "needs_review" && hadPromisingAttempt) {
+    if (localSaveFailure) {
+      status = "needs_review";
+    } else if (status === "needs_review" && hadPromisingAttempt) {
       // Keep needs_review when search found OEM candidates even if PDF identity did not validate.
     } else {
       status = "not_found";
@@ -706,7 +875,7 @@ export function sanitizePersistedSpecFindResult(
     bestSource: working.fetchedSource ?? null,
     guide: working.orderingGuidePreview ?? null,
     orderingGuidePageNumbers: working.orderingGuidePageNumbers,
-    productPageUrl: undefined,
+    productPageUrl,
     specSheetUrl: working.specSheetUrl,
     fallbackSpecSheetUrl: undefined,
     urlOnlySpecAccepted: urlOnlySpec,
@@ -716,14 +885,25 @@ export function sanitizePersistedSpecFindResult(
 
   return {
     ...working,
+    failureReason: localSaveFailure ? undefined : working.failureReason,
     status,
     ...publicSpecFindUrls(status, acc, usableSpec),
   };
 }
 
+function isLocalSpecSheetSaveFailure(result: SpecFindResult): boolean {
+  if (!result.failureReason) return false;
+  if (
+    !/^Found a candidate spec sheet\b/i.test(result.failureReason) ||
+    !/could not be downloaded and saved/i.test(result.failureReason)
+  ) {
+    return false;
+  }
+  return result.searchAttempts.some((attempt) => attempt.source === "local-spec-sheet-save");
+}
+
 async function parseOrderingGuidePreviewOnly(
-  source: FetchedSource,
-  _specSheetUrl?: string | null
+  source: FetchedSource
 ): Promise<{ guide: OrderingGuide | null; orderingGuidePageNumbers: number[] }> {
   const specText = source.pdfText ?? source.text;
   const guide = parseOrderingGuide(source);
@@ -751,16 +931,17 @@ async function mergeOpenAiWebSearchResults(input: {
     intakeScheduleLines:
       input.intakeScheduleLines ?? intakeScheduleEvidenceLines(input.fixture),
   });
-  if (rescued.length === 0) return input.ranked;
 
   input.searchAttempts.push({
     query: input.queries.join(" | "),
     source: input.stage,
     results: rescued,
     timestamp: new Date().toISOString(),
-    success: true,
+    success: rescued.length > 0,
     notes: input.notes,
   });
+
+  if (rescued.length === 0) return input.ranked;
 
   return rankSearchResults([
     ...input.ranked,
@@ -780,8 +961,9 @@ export function buildSortedSearchCandidates(input: {
   maxFetched: number;
 }): SearchResult[] {
   const isLightProjects =
-    (input.manufacturerDomain ?? "").replace(/^www\./, "").toLowerCase() ===
-    "designlightprojects.co.uk";
+    ["lightprojects.co.uk", "designlightprojects.co.uk"].includes(
+      (input.manufacturerDomain ?? "").replace(/^www\./, "").toLowerCase()
+    );
   const priorityUrls = collectPriorityDirectSpecUrls(input.fixture, input.manufacturerDomain);
   const seen = new Set<string>();
   const merged: SearchResult[] = [];
@@ -801,9 +983,10 @@ export function buildSortedSearchCandidates(input: {
   }
 
   for (const result of input.ranked) {
-    if (seen.has(result.url)) continue;
-    seen.add(result.url);
-    merged.push({ ...result, rank: merged.length + 1 });
+    const url = searchResultUrl(result);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    merged.push({ ...result, url, rank: merged.length + 1 });
   }
 
   const sorted = [...merged].sort((a, b) => {
@@ -829,6 +1012,11 @@ export function buildSortedSearchCandidates(input: {
   });
 
   return sorted.slice(0, input.maxFetched);
+}
+
+function searchResultUrl(result: SearchResult): string | null {
+  const url = typeof result.url === "string" ? result.url.trim() : "";
+  return url || null;
 }
 
 async function runLlmBrowseSpecRescue(input: {

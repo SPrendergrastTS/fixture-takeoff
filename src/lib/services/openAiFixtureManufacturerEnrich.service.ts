@@ -9,7 +9,6 @@ import {
   fetchDocumentWithCap,
   fetchHtmlWithCap,
   hostnameFromUrl,
-  isAllowedManufacturerHost,
   isLikelySpecDocumentUrl,
   isManufacturerConfiguratorUrl,
   isResellerHostname,
@@ -37,6 +36,7 @@ import {
 } from "@/schemas/fixtureSchedule";
 import {
   listScheduleSpecGaps,
+  isDuplicateIdentityExtraFieldKey,
   SCHEDULE_GAP_FIELD_KEYS,
   type ScheduleGapFieldKey,
 } from "@/lib/services/fixtureScheduleManufacturerGaps";
@@ -46,6 +46,11 @@ import {
   fixtureManufacturerFilledFieldsSchema,
   type FixtureManufacturerFilledFields,
 } from "@/schemas/fixtureManufacturerEnrichment";
+import {
+  canonicalExtraFieldKey,
+  canonicalFieldFromHeader,
+  normalizeExtraFieldValue,
+} from "@/schemas/fixtureScheduleColumns";
 
 const OPENAI_RESPONSES = "https://api.openai.com/v1/responses";
 const DEFAULT_MODEL = "gpt-4o";
@@ -172,7 +177,7 @@ export async function resolveOfficialManufacturerSite(
     });
   }
 
-  const apiKey = getOpenAiApiKey();
+  const apiKey = await getOpenAiApiKey();
   const domainHint = manufacturerDomainGuess(name);
 
   const memoryBlock = await getFixtureManufacturerRulesPromptBlock(organizationId);
@@ -226,23 +231,34 @@ export async function resolveOfficialManufacturerSite(
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(90_000),
     });
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI manufacturer site resolution request failed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(
+      `OpenAI manufacturer site resolution failed: HTTP ${res.status} ${res.statusText} ${body.slice(0, 500)}`.trim()
+    );
+  }
 
   let data: unknown;
   try {
     data = await res.json();
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI manufacturer site resolution returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 
   const text = extractResponseText(data);
-  if (!text) return null;
+  if (!text) throw new Error("OpenAI manufacturer site resolution returned no output text.");
   try {
     const parsed = openAiManufacturerSiteResolveSchema.safeParse(JSON.parse(text));
-    if (!parsed.success) return null;
+    if (!parsed.success) {
+      throw new Error(parsed.error.issues.map((issue) => issue.message).join("; "));
+    }
     const domainRaw = parsed.data.officialManufacturerDomain?.trim() || null;
     const homepage = safeHttpsUrl(parsed.data.homepageUrl);
     let domain = domainRaw?.replace(/^www\./, "") ?? null;
@@ -261,8 +277,10 @@ export async function resolveOfficialManufacturerSite(
       confidence: parsed.data.confidence,
       notes: parsed.data.notes ?? null,
     });
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI manufacturer site resolution output could not be parsed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -306,12 +324,6 @@ export function mergeSearchWithOfficialSite(
     officialManufacturerDomain: domain,
     confidence: Math.max(search.confidence ?? 0, (site.confidence ?? 0) * 0.5),
   };
-}
-
-function urlOnAllowedDomains(url: string | null, allowedDomains: readonly string[]): boolean {
-  if (!url) return false;
-  const host = hostnameFromUrl(url);
-  return Boolean(host && isAllowedManufacturerHost(host, allowedDomains));
 }
 
 function scheduleModelForSearch(
@@ -453,7 +465,7 @@ export async function searchFixtureOnManufacturerSite(
   const manufacturer = line.manufacturer?.trim();
   if (!manufacturer) return null;
 
-  const apiKey = getOpenAiApiKey();
+  const apiKey = await getOpenAiApiKey();
   const model = scheduleModelForSearch(line);
   const productName = scheduleProductName(line);
   const domainHint = site?.officialDomain ?? manufacturerDomainGuess(manufacturer);
@@ -625,28 +637,41 @@ export async function searchFixtureOnManufacturerSite(
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(120_000),
     });
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI manufacturer fixture search request failed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(
+      `OpenAI manufacturer fixture search failed: HTTP ${res.status} ${res.statusText} ${body.slice(0, 500)}`.trim()
+    );
+  }
 
   let data: unknown;
   try {
     data = await res.json();
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI manufacturer fixture search returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 
   const text = extractResponseText(data);
-  if (!text) return null;
+  if (!text) throw new Error("OpenAI manufacturer fixture search returned no output text.");
   try {
     const parsed = openAiFixtureManufacturerSearchSchema.safeParse(JSON.parse(text));
-    if (!parsed.success) return null;
+    if (!parsed.success) {
+      throw new Error(parsed.error.issues.map((issue) => issue.message).join("; "));
+    }
     const merged = mergeSearchWithOfficialSite(parsed.data, site);
     if (!site) return merged;
     return (await expandSearchWithCandidatePages(merged, line, site)) ?? merged;
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI manufacturer fixture search output could not be parsed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -844,33 +869,7 @@ function clipManufacturerDocumentText(text: string, maxLen: number): string {
   return `${normalized.slice(0, headLen)}${marker}${normalized.slice(-tailLen)}`;
 }
 
-function scheduleContextForExtraction(
-  line: Pick<
-    FixtureScheduleLineDraft,
-    ScheduleGapFieldKey | "tag" | "manufacturer" | "model" | "catalogNumber" | "scheduleDescription"
-  >
-): string[] {
-  const model = scheduleModelForSearch(line);
-  const rows = [
-    `TYPE tag: ${line.tag}`,
-    line.manufacturer ? `Manufacturer: ${line.manufacturer}` : "",
-    model ? `Schedule model / catalog #: ${model}` : "",
-    line.scheduleDescription ? `Schedule description (reference): ${line.scheduleDescription}` : "",
-    line.lampType ? `Schedule lamp (reference): ${line.lampType}` : "",
-    line.wattage ? `Schedule wattage (reference): ${line.wattage}` : "",
-    line.load ? `Schedule load (reference): ${line.load}` : "",
-    line.wattsPerFoot ? `Schedule W/FT (reference): ${line.wattsPerFoot}` : "",
-    line.voltage ? `Schedule voltage (reference): ${line.voltage}` : "",
-    line.mounting ? `Schedule mounting (reference): ${line.mounting}` : "",
-    line.dimming ? `Schedule dimming (reference): ${line.dimming}` : "",
-    line.colorTemp ? `Schedule CCT (reference): ${line.colorTemp}` : "",
-    line.lumens ? `Schedule lumens (reference): ${line.lumens}` : "",
-    line.driver ? `Schedule driver (reference): ${line.driver}` : "",
-  ];
-  return rows.filter(Boolean);
-}
-
-type ManufacturerDocExtractionResult = {
+export type ManufacturerDocExtractionResult = {
   filledFields?: unknown;
   filledExtraFields?: unknown;
   additionalTechnicalFields?: unknown;
@@ -887,6 +886,107 @@ function extraFieldSpecHint(columnKey: string): string {
   if (norm.includes("efficacy")) return "efficacy (lm/W)";
   if (norm.includes("finish")) return "housing / finish";
   return columnKey.trim();
+}
+
+function objectRecord(input: unknown): Record<string, unknown> {
+  return input && typeof input === "object" && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : {};
+}
+
+function stringValue(input: unknown): string {
+  return typeof input === "string" ? input.trim() : "";
+}
+
+function fieldValueByCanonicalExtra(
+  fields: Record<string, unknown>,
+  canonicalKey: string
+): string {
+  for (const [rawKey, rawValue] of Object.entries(fields)) {
+    if (canonicalExtraFieldKey(rawKey) !== canonicalKey) continue;
+    const value = stringValue(rawValue);
+    if (value) return normalizeExtraFieldValue(canonicalKey, value).slice(0, 200);
+  }
+  return "";
+}
+
+function promoteCanonicalAdditionalField(
+  filled: FixtureManufacturerFilledFields,
+  key: string,
+  rawValue: unknown
+): boolean {
+  const value = stringValue(rawValue);
+  if (!value) return false;
+
+  const canonical = canonicalFieldFromHeader(key);
+  if (!canonical) return false;
+  if (canonical !== "productName" && !SCHEDULE_GAP_FIELD_KEYS.includes(canonical as ScheduleGapFieldKey)) {
+    return false;
+  }
+
+  const target = canonical as keyof FixtureManufacturerFilledFields;
+  if (filled[target]?.trim()) return true;
+  filled[target] = value.slice(0, 200);
+  return true;
+}
+
+export function normalizeManufacturerDocExtractionResult(
+  result: ManufacturerDocExtractionResult,
+  extraGaps: string[]
+): {
+  filled: FixtureManufacturerFilledFields;
+  filledExtra: Record<string, string>;
+  oemAdditional: Record<string, string>;
+  configurationNotes: string | null;
+} {
+  const parsed = fixtureManufacturerFilledFieldsSchema.safeParse(result.filledFields ?? {});
+  const filled: FixtureManufacturerFilledFields = parsed.success ? { ...parsed.data } : {};
+  const extraSource = objectRecord(result.filledExtraFields);
+  const additionalSource = objectRecord(result.additionalTechnicalFields);
+  const filledExtra: Record<string, string> = {};
+  const filledExtraCanonicals = new Set<string>();
+
+  for (const [key, rawValue] of Object.entries(extraSource)) {
+    promoteCanonicalAdditionalField(filled, key, rawValue);
+  }
+  for (const [key, rawValue] of Object.entries(additionalSource)) {
+    promoteCanonicalAdditionalField(filled, key, rawValue);
+  }
+
+  for (const key of extraGaps) {
+    const canonicalKey = canonicalExtraFieldKey(key);
+    const value =
+      fieldValueByCanonicalExtra(extraSource, canonicalKey) ||
+      fieldValueByCanonicalExtra(additionalSource, canonicalKey);
+    if (!value) continue;
+    filledExtra[key] = value;
+    filledExtraCanonicals.add(canonicalKey);
+  }
+
+  const oemAdditional: Record<string, string> = {};
+  for (const [key, rawValue] of Object.entries(additionalSource)) {
+    const k = key.trim();
+    const value = stringValue(rawValue);
+    if (!k || k.length > 80 || !value) continue;
+    if (isDuplicateIdentityExtraFieldKey(k)) continue;
+    if (promoteCanonicalAdditionalField(filled, k, rawValue)) continue;
+
+    const canonicalKey = canonicalExtraFieldKey(k);
+    if (filledExtraCanonicals.has(canonicalKey)) continue;
+    oemAdditional[canonicalKey] = normalizeExtraFieldValue(canonicalKey, value).slice(0, 200);
+  }
+
+  const notes =
+    typeof result.configurationNotes === "string" && result.configurationNotes.trim()
+      ? result.configurationNotes.trim().slice(0, 500)
+      : null;
+
+  return {
+    filled,
+    filledExtra,
+    oemAdditional,
+    configurationNotes: notes,
+  };
 }
 
 async function extractFilledFieldsFromManufacturerDocument(
@@ -1011,35 +1111,7 @@ async function extractFilledFieldsFromManufacturerDocument(
     }
   );
 
-  const parsed = fixtureManufacturerFilledFieldsSchema.safeParse(result.filledFields ?? {});
-  const filledExtra: Record<string, string> = {};
-  if (result.filledExtraFields && typeof result.filledExtraFields === "object") {
-    for (const key of extraGaps) {
-      const raw = (result.filledExtraFields as Record<string, unknown>)[key];
-      if (typeof raw === "string" && raw.trim()) filledExtra[key] = raw.trim().slice(0, 200);
-    }
-  }
-  const oemAdditional: Record<string, string> = {};
-  if (result.additionalTechnicalFields && typeof result.additionalTechnicalFields === "object") {
-    for (const [key, raw] of Object.entries(
-      result.additionalTechnicalFields as Record<string, unknown>
-    )) {
-      const k = key.trim();
-      if (!k || k.length > 80) continue;
-      if (typeof raw === "string" && raw.trim()) oemAdditional[k] = raw.trim().slice(0, 200);
-    }
-  }
-  const notes =
-    typeof result.configurationNotes === "string" && result.configurationNotes.trim()
-      ? result.configurationNotes.trim().slice(0, 500)
-      : null;
-
-  return {
-    filled: parsed.success ? parsed.data : {},
-    filledExtra,
-    oemAdditional,
-    configurationNotes: notes,
-  };
+  return normalizeManufacturerDocExtractionResult(result, extraGaps);
 }
 
 /**

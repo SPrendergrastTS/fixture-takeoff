@@ -54,6 +54,7 @@ import {
 } from "@/lib/services/fixtureScheduleAgent/tools";
 import { getFixtureStandingRulesPromptBlock } from "@/lib/services/fixtureAgentMemory.service";
 import { PdfPageRenderCache } from "@/lib/services/fixtureScheduleAgent/pdfPageRender.service";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 
 import { assertLegacyFixturePipelineAllowed } from "@/lib/services/fixturePipelineMode.service";
 import { runDiscoverPhase, DiscoverPhaseError } from "@/lib/services/fixtureScheduleAgent/phases/discover";
@@ -393,9 +394,8 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
             })
           );
         } catch (e) {
-          const msg = e instanceof Error ? e.message : "Manufacturer enrichment failed";
-          warnings.push(msg.slice(0, 200));
-          steps.push(report("enrich", t, false, msg.slice(0, 200)));
+          rethrowIfKeyVaultSecretError(e);
+          throw e;
         }
         pushPhaseTrace("enrich", {
           rationale: "Spec-sheet-first OEM lookup with proof capture.",
@@ -428,9 +428,8 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
             })
           );
         } catch (e) {
-          const msg = e instanceof Error ? e.message : "Manufacturer re-enrichment failed";
-          warnings.push(msg.slice(0, 200));
-          steps.push(report("enrich", t, false, msg.slice(0, 200)));
+          rethrowIfKeyVaultSecretError(e);
+          throw e;
         }
         pushPhaseTrace("enrich", {
           rationale: "Targeted OEM re-lookup for rows below confirmation threshold.",
@@ -473,9 +472,8 @@ export async function runFixtureScheduleAgent(runId: string): Promise<void> {
 
       const executiveDescriptionsPromise = generateExecutiveDescriptionsForLines(lines).catch(
         (e) => {
-          const msg = e instanceof Error ? e.message : "Executive description step failed";
-          warnings.push(msg.slice(0, 200));
-          return { lines, warnings: [] as string[] };
+          rethrowIfKeyVaultSecretError(e);
+          throw e;
         }
       );
 

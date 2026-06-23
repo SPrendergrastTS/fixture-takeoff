@@ -1,10 +1,10 @@
-import { isOpenAiConfigured } from "@/lib/env";
 import {
   isLeanFixturePipelineEnabled,
   LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE,
 } from "@/lib/services/fixturePipelineMode.service";
 import { sanitizeReachableSearchUrls } from "@/lib/services/fixtureManufacturerCatalogGrounding.service";
 import { runManufacturerLookupAgent } from "@/lib/services/fixtureScheduleExtractionAgent.service";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import {
   pickPrimaryDocumentUrl,
   resolveOfficialManufacturerSite,
@@ -12,7 +12,6 @@ import {
 import { captureManufacturerProof } from "@/lib/services/fixtureManufacturerProofCapture.service";
 import {
   applyManufacturerEnrichmentToLine,
-  enrichSingleFixtureLine,
   lineEligibleForManufacturerEnrich,
 } from "@/lib/services/fixtureScheduleManufacturerEnrich.service";
 import { collectScheduleExtraFieldKeys } from "@/lib/services/fixtureScheduleManufacturerGaps";
@@ -213,13 +212,6 @@ export type ReprocessPhaseResult =
     }
   | { ok: false; error: string };
 
-function reprocessConfigError(): ReprocessPhaseResult {
-  return {
-    ok: false,
-    error: "Manufacturer web enrichment requires OPENAI_API_KEY to be configured.",
-  };
-}
-
 function reprocessEligibilityError(): ReprocessPhaseResult {
   return {
     ok: false,
@@ -238,8 +230,6 @@ export async function runManufacturerReprocessPhase(
   if (isLeanFixturePipelineEnabled()) {
     return { ok: false, error: LEGACY_FIXTURE_PIPELINE_DISABLED_MESSAGE };
   }
-  if (!isOpenAiConfigured()) return reprocessConfigError();
-
   if (phase === "prepare") {
     const merged = coalesceScheduleModelFields(mergeHintsIntoLine(line, hints));
     if (!lineEligibleForManufacturerEnrich(merged)) {
@@ -320,6 +310,7 @@ export async function runManufacturerReprocessPhase(
 
     return { ok: false, error: `Unknown reprocess phase: ${phase}` };
   } catch (e) {
+    rethrowIfKeyVaultSecretError(e);
     return {
       ok: false,
       error: e instanceof Error ? e.message : "Manufacturer reprocess failed.",
@@ -394,6 +385,7 @@ export async function reprocessFixtureManufacturerEnrichment(
 
     return { ok: true, line: searchRes.line };
   } catch (e) {
+    rethrowIfKeyVaultSecretError(e);
     return {
       ok: false,
       error: e instanceof Error ? e.message : "Manufacturer reprocess failed.",

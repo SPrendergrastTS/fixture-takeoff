@@ -90,6 +90,6 @@ export async function commitFixtureSchedule(input: {
 
   return {
     fixtureScheduleId: schedule.id,
-    lineCount: schedule._count?.lines ?? commitLines.length,
+    lineCount: commitLines.length,
   };
 }

@@ -22,6 +22,9 @@ export const FIXTURE_SCHEDULE_CANONICAL_FIELDS = [
   "roomOrArea",
   "sheetReference",
   "remarks",
+  "bidderCompany",
+  "bidderContact",
+  "bidTimestamp",
 ] as const;
 
 /** Minimum identity fields the takeoff agent must extract from every schedule row. */
@@ -70,6 +73,9 @@ export const FIXTURE_SCHEDULE_FIELD_LABELS: Record<string, string> = {
   driver: "Driver",
   sheetReference: "Sheet",
   remarks: "Remarks",
+  bidderCompany: "Bidder company",
+  bidderContact: "Bidder contact",
+  bidTimestamp: "Bid timestamp",
 };
 
 const COLUMN_LABEL_SMALL_WORDS = new Set([
@@ -153,6 +159,8 @@ const HEADER_ALIASES: Record<string, FixtureScheduleCanonicalField> = {
   type: "tag",
   mark: "tag",
   fixture: "tag",
+  ref: "tag",
+  reference: "tag",
   qty: "quantity",
   quantity: "quantity",
   "schedule description": "scheduleDescription",
@@ -160,6 +168,26 @@ const HEADER_ALIASES: Record<string, FixtureScheduleCanonicalField> = {
   description: "scheduleDescription",
   desc: "scheduleDescription",
   manufacturer: "manufacturer",
+  company: "manufacturer",
+  bidder: "bidderCompany",
+  "bidder company": "bidderCompany",
+  "bidder name": "bidderCompany",
+  "bid company": "bidderCompany",
+  vendor: "bidderCompany",
+  "vendor name": "bidderCompany",
+  supplier: "bidderCompany",
+  "supplier name": "bidderCompany",
+  "bidder contact": "bidderContact",
+  "bidder contact name": "bidderContact",
+  "bid contact": "bidderContact",
+  "vendor contact": "bidderContact",
+  "supplier contact": "bidderContact",
+  "bid timestamp": "bidTimestamp",
+  "bid date": "bidTimestamp",
+  "quote date": "bidTimestamp",
+  "quotation date": "bidTimestamp",
+  "proposal date": "bidTimestamp",
+  "submitted date": "bidTimestamp",
   mfr: "manufacturer",
   mfg: "manufacturer",
   "catalog #": "model",
@@ -178,12 +206,14 @@ const HEADER_ALIASES: Record<string, FixtureScheduleCanonicalField> = {
   watt: "wattage",
   wattage: "wattage",
   watts: "wattage",
+  "power consumption": "wattage",
+  "power consumptions": "wattage",
+  "power consumed": "wattage",
   "w/ft": "wattsPerFoot",
   "w/ft.": "wattsPerFoot",
   "watts/ft": "wattsPerFoot",
   "watts per foot": "wattsPerFoot",
   "watts per ft": "wattsPerFoot",
-  efficacy: "wattsPerFoot",
   volt: "voltage",
   voltage: "voltage",
   mount: "mounting",
@@ -208,14 +238,25 @@ const HEADER_ALIASES: Record<string, FixtureScheduleCanonicalField> = {
   "room / area": "roomOrArea",
   sheet: "sheetReference",
   notes: "remarks",
+  note: "remarks",
   remarks: "remarks",
   "product range": "productName",
+  productname: "productName",
   range: "productName",
   "product name": "productName",
   "model name": "productName",
   "fixture name": "productName",
   "luminaire code": "model",
   "luminaire code.": "model",
+  "luminaires code": "model",
+  "luminaires code.": "model",
+  "luminaire lumens output": "lumens",
+  "luminaire lumen output": "lumens",
+  "luminiare lumens output": "lumens",
+  "lumen output": "lumens",
+  "lumens output": "lumens",
+  "delivered lumens": "lumens",
+  "luminous flux": "lumens",
   "order code": "model",
   "part #": "model",
   "part no": "model",
@@ -224,10 +265,11 @@ const HEADER_ALIASES: Record<string, FixtureScheduleCanonicalField> = {
   "item no": "model",
   "item no.": "model",
   comments: "remarks",
+  comment: "remarks",
 };
 
 function normalizeHeader(header: string): string {
-  return header.trim().toLowerCase().replace(/\s+/g, " ");
+  return header.trim().toLowerCase().replace(/[.:]+$/g, "").replace(/\s+/g, " ");
 }
 
 /** Normalize an extra-field column header for alias lookup. */
@@ -241,6 +283,8 @@ const EXTRA_FIELD_CANONICAL_ALIASES: Record<string, string> = {
   "ingress protection": "IP",
   "ingress protection (ip rating)": "IP",
   cri: "CRI",
+  "colour rendering": "CRI",
+  "color rendering": "CRI",
   "colour rendering (cri)": "CRI",
   "color rendering (cri)": "CRI",
   "color rendering index": "CRI",
@@ -263,6 +307,30 @@ const EXTRA_FIELD_CANONICAL_ALIASES: Record<string, string> = {
   certification: "Certifications",
   dimensions: "Dimensions",
   size: "Dimensions",
+  width: "Width",
+  "fixture width": "Width",
+  "overall width": "Width",
+  height: "Height",
+  "fixture height": "Height",
+  "overall height": "Height",
+  depth: "Depth",
+  "overall depth": "Depth",
+  dia: "Diameter",
+  diam: "Diameter",
+  diameter: "Diameter",
+  "fixture diameter": "Diameter",
+  "overall diameter": "Diameter",
+  "body diameter": "Diameter",
+  ø: "Diameter",
+  "ø diameter": "Diameter",
+  "⌀": "Diameter",
+  "cut out": "Cut out required",
+  "cut out required": "Cut out required",
+  cutout: "Cut out required",
+  "cutout required": "Cut out required",
+  "recess depth": "Recess depth",
+  "recessed depth": "Recess depth",
+  "spike length": "Spike length",
   efficacy: "Efficacy",
   throw: "Throw",
   distribution: "Distribution",
@@ -279,12 +347,31 @@ export function canonicalExtraFieldKey(header: string): string {
   if (norm === "ip" || norm.startsWith("ip ") || norm.includes("ingress protection")) {
     return "IP";
   }
-  if (norm.includes("cri") || (norm.includes("rendering") && norm.includes("index"))) {
+  if (
+    norm.includes("cri") ||
+    (norm.includes("rendering") &&
+      (norm.includes("index") || norm.includes("colour") || norm.includes("color")))
+  ) {
     return "CRI";
   }
   if (norm.includes("led") && (norm.includes("life") || norm.includes("l70"))) {
     return "LED lifetime";
   }
+  if (
+    norm === "dia" ||
+    norm === "diam" ||
+    norm === "ø" ||
+    norm === "⌀" ||
+    /\bdiam(?:eter)?\b/.test(norm)
+  ) {
+    return "Diameter";
+  }
+  if (/\bwidth\b/.test(norm)) return "Width";
+  if (/\bheight\b/.test(norm) && !/\bmount(?:ing)?\s+height\b/.test(norm)) return "Height";
+  if (/\bdepth\b/.test(norm) && /\brecess(?:ed)?\b/.test(norm)) return "Recess depth";
+  if (/\bdepth\b/.test(norm)) return "Depth";
+  if (/\bcut\s*out\b/.test(norm) || /\bcutout\b/.test(norm)) return "Cut out required";
+  if (/\bspike\s+length\b/.test(norm)) return "Spike length";
   if (norm.includes("beam")) return "Beam";
   if (norm.includes("weight") || norm === "wt") return "Weight";
   return formatColumnHeaderLabel(header.trim());
@@ -298,14 +385,17 @@ export function normalizeExtraFieldValue(canonicalKey: string, value: string): s
   if (canonicalKey === "IP") {
     const m =
       v.match(/\bIP\s*[-:]?\s*(\d{2})\b/i) ??
-      v.match(/\b(\d{2})\s*(?:ip|rating)\b/i);
+      v.match(/\b(\d{2})\s*(?:ip|rating)\b/i) ??
+      v.match(/^(\d{2})$/);
     if (m) return `IP${m[1]}`;
     const compact = v.replace(/\s/g, "").toUpperCase();
     if (/^IP\d{2}$/.test(compact)) return compact;
   }
 
   if (canonicalKey === "CRI") {
-    const m = v.match(/\b(\d{2,3})\s*(?:cri|%?)\b/i) ?? v.match(/^(\d{2,3})$/);
+    const m =
+      v.match(/\bCRI\s*[:=-]?\s*(\d{2,3}\+?)(?=\s|$|[),;])/i) ??
+      v.match(/\b(\d{2,3}\+?)\s*(?:CRI|%)?(?=\s|$|[),;])/i);
     if (m) return m[1]!;
   }
 
@@ -321,13 +411,13 @@ function pickRicherExtraFieldValue(a: string, b: string): string {
 
 /** Merge synonymous extra-field keys and normalize values on one row. */
 export function consolidateExtraFieldsRecord(
-  extra: Record<string, string> | undefined
+  extra: Record<string, unknown> | undefined
 ): Record<string, string> | undefined {
   if (!extra) return undefined;
 
   const merged = new Map<string, string>();
   for (const [key, raw] of Object.entries(extra)) {
-    const trimmed = raw?.trim();
+    const trimmed = raw == null ? "" : String(raw).trim();
     if (!trimmed) continue;
     const canonical = canonicalExtraFieldKey(key);
     const normalized = normalizeExtraFieldValue(canonical, trimmed);
@@ -353,6 +443,7 @@ export function canonicalFieldFromHeader(header: string): FixtureScheduleCanonic
   if (HEADER_ALIASES[key]) return HEADER_ALIASES[key];
   if (key.includes("catalog") && key.includes("#")) return "model";
   if (key.includes("catalog")) return "model";
+  if (key === "company") return "manufacturer";
   if (key.includes("luminaire") && key.includes("code")) return "model";
   if (key.includes("order") && key.includes("code")) return "model";
   if (key.includes("part") && (key.includes("#") || key.includes("no"))) return "model";
@@ -363,13 +454,14 @@ export function canonicalFieldFromHeader(header: string): FixtureScheduleCanonic
   if (key.includes("model") && key.includes("name")) return "productName";
   if (key.includes("model")) return "model";
   if (key.includes("mount")) return "mounting";
+  if (key.includes("power") && key.includes("consum")) return "wattage";
   if (key.includes("watt") && (key.includes("/ft") || key.includes("per ft"))) return "wattsPerFoot";
   if (key.includes("watt") && !key.includes("/ft")) return "wattage";
   if (key.includes("lumen") || key === "lm") return "lumens";
   if (key.includes("lamp")) return "lampType";
-  if (key.includes("cri") || key.includes("rendering")) return "remarks";
   if (key.includes("manufacturer") || key === "mfr") return "manufacturer";
   if (key.includes("description") || key === "desc") return "scheduleDescription";
+  if (key === "note" || key === "notes" || key === "comment" || key === "comments") return "remarks";
   if (
     key.includes("location") ||
     key.includes("pathway") ||
@@ -501,6 +593,16 @@ export function normalizeMisassignedElectricalFields(
     out.extraFields = extras;
     out.wattage = null;
   }
+  if (out.extraFields && typeof out.extraFields === "object") {
+    const consolidated = consolidateExtraFieldsRecord(
+      out.extraFields as Record<string, unknown>
+    );
+    if (consolidated) {
+      out.extraFields = consolidated;
+    } else {
+      delete out.extraFields;
+    }
+  }
   return out;
 }
 
@@ -518,7 +620,10 @@ export function mapRawRowToFixtureLine(
   for (const [key, value] of Object.entries(raw)) {
     if (value == null || key === "extraFields" || key === "sourcePageNumbers" || key === "confidence") {
       if (key === "extraFields" && value && typeof value === "object") {
-        Object.assign(extras, value as Record<string, string>);
+        for (const [extraKey, extraValue] of Object.entries(value as Record<string, unknown>)) {
+          const s = stringOrNull(extraValue);
+          if (s) extras[extraKey] = s;
+        }
       }
       continue;
     }
@@ -569,7 +674,7 @@ export const canonicalScheduleFieldSchema = z.object({
   key: z.string(),
   label: z.string(),
   value: z.string(),
-  source: z.enum(["schedule", "parsed", "inferred"]),
+  source: z.enum(["schedule", "parsed", "inferred", "agent", "user"]),
 });
 
 export type CanonicalScheduleField = z.infer<typeof canonicalScheduleFieldSchema>;
@@ -585,7 +690,17 @@ export const normalizedFixtureAttributesSchema = z.object({
   mounting: z.string().optional(),
   size: z.string().optional(),
   length: z.string().optional(),
+  dimensions: z.string().optional(),
+  width: z.string().optional(),
+  height: z.string().optional(),
+  depth: z.string().optional(),
+  diameter: z.string().optional(),
+  cutOutRequired: z.string().optional(),
+  recessDepth: z.string().optional(),
+  spikeLength: z.string().optional(),
+  weight: z.string().optional(),
   wattage: z.string().optional(),
+  efficacy: z.string().optional(),
   lumens: z.string().optional(),
   voltage: z.string().optional(),
   driver: z.string().optional(),
@@ -599,6 +714,17 @@ export const normalizedFixtureAttributesSchema = z.object({
   emergency: z.string().optional(),
   environmentRating: z.string().optional(),
   certifications: z.string().optional(),
+  accessories: z.string().optional(),
+  control: z.string().optional(),
+  bidderCompany: z.string().optional(),
+  bidderContact: z.string().optional(),
+  bidTimestamp: z.string().optional(),
+  bidUnitPrice: z.string().optional(),
+  bidTax: z.string().optional(),
+  bidExtendedPrice: z.string().optional(),
+  bidTotal: z.string().optional(),
+  bidLeadTime: z.string().optional(),
+  bidAlternate: z.string().optional(),
 });
 
 export type NormalizedFixtureAttributes = z.infer<typeof normalizedFixtureAttributesSchema>;

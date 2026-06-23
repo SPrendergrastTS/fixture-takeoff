@@ -1,4 +1,4 @@
-import { getOpenAiApiKey, isOpenAiConfigured } from "@/lib/env";
+import { getOpenAiApiKey } from "@/lib/env";
 import {
   allowedDomainsForBrand,
   hostnameFromUrl,
@@ -13,7 +13,7 @@ import {
   combinatorialSpecPdfQueries,
 } from "@/lib/services/spec-searcher/spec-search-query-builder";
 import { guessResultSourceType } from "@/lib/services/spec-searcher/result-ranker";
-import type { SearchResult } from "@/lib/services/spec-searcher/types";
+import type { AiPromptTrace, SearchResult } from "@/lib/services/spec-searcher/types";
 
 const OPENAI_RESPONSES = "https://api.openai.com/v1/responses";
 const SEARCH_MODEL = "gpt-4o";
@@ -85,7 +85,11 @@ export function mapCitationUrlsToSearchResults(input: {
     if (!host || isResellerHostname(host)) continue;
     if (allowed.length > 0 && !isAllowedManufacturerHost(host, allowed)) continue;
     const primaryDomain = input.manufacturerDomain?.replace(/^www\./, "").toLowerCase();
-    if (primaryDomain === "designlightprojects.co.uk" && host === "lightprojects.co.uk") {
+    if (
+      (primaryDomain === "lightprojects.co.uk" ||
+        primaryDomain === "designlightprojects.co.uk") &&
+      host === "lightprojects.co.uk"
+    ) {
       const urlLower = url.toLowerCase();
       const scheduleMini = /4531|lp-ms|mini-spot|4531000/i.test(urlLower);
       const wrongFamily = /ledstar1|450080|45008-/i.test(urlLower) && !/4531/i.test(urlLower);
@@ -110,22 +114,19 @@ export function mapCitationUrlsToSearchResults(input: {
   return out;
 }
 
-/**
- * Tier-2 OEM discovery: run OpenAI web_search for manufacturer product/spec URLs.
- * Only citation URLs from the response are returned (no invented paths).
- */
-export async function searchManufacturerSourcesWithOpenAi(input: {
+export function buildOpenAiManufacturerSearchPromptTrace(input: {
   manufacturer: string;
   model?: string | null;
   description?: string | null;
   manufacturerDomain?: string | null;
   queries: readonly string[];
   intakeScheduleLines?: readonly string[];
-}): Promise<SearchResult[]> {
-  if (!isOpenAiConfigured()) return [];
-  const apiKey = getOpenAiApiKey();
-  if (!apiKey) return [];
-
+}): AiPromptTrace & {
+  systemPrompt: string;
+  userPrompt: string;
+  queryList: string[];
+  allowedDomains: string[];
+} {
   const allowedDomains = input.manufacturerDomain
     ? allowedDomainsForBrand(input.manufacturer, input.manufacturerDomain)
     : [];
@@ -136,20 +137,19 @@ export async function searchManufacturerSourcesWithOpenAi(input: {
     manufacturerDomain: input.manufacturerDomain,
     baseQueries: input.queries,
   });
-  if (queryList.length === 0) return [];
 
   const systemPrompt = [
     "You are a lighting procurement assistant finding the OFFICIAL spec sheet / ordering guide PDF for ONE schedule fixture row.",
-    "Use the web_search tool to run EVERY requested query — at least the first six.",
-    "The schedule evidence below was extracted from the user's project PDF — find the PDF that matches THIS fixture, not a sibling product family.",
+    "Use the web_search tool to run EVERY requested query - at least the first six.",
+    "The schedule and project evidence below came from the user's persisted project files - find the PDF that matches THIS fixture, not a sibling product family.",
     "Ignore Amazon, eBay, Graybar, Grainger, electrical wholesalers, LightingDirect, 1000bulbs, and similar resellers.",
     allowedDomains.length > 0
       ? `Prefer URLs on these official domains and their CDNs: ${allowedDomains.join(", ")} (include api.we-ef.com for WE-EF).`
       : "Prefer the manufacturer's own corporate website only.",
     "Prioritize direct PDF URLs (filetype:pdf, /pdf/, /downloads/specs/, api.we-ef.com/.../pdf).",
-    "When no direct PDF appears in results, cite the official product page URL — the agent will follow Downloads / Specifications links from that page.",
+    "When no direct PDF appears in results, cite the official product page URL - the agent will follow Downloads / Specifications links from that page.",
     "Reject accessory-only sheets and wrong product families (e.g. FLC230 PDF when schedule says FLC220).",
-    "Do not invent URL paths — only URLs that appear in web_search results count.",
+    "Do not invent URL paths - only URLs that appear in web_search results count.",
   ].join(" ");
 
   const userPrompt = [
@@ -158,7 +158,11 @@ export async function searchManufacturerSourcesWithOpenAi(input: {
     input.description ? `Product range / name: ${input.description}` : "",
     input.manufacturerDomain ? `Official domain hint: ${input.manufacturerDomain}` : "",
     input.intakeScheduleLines && input.intakeScheduleLines.length > 0
-      ? ["", "Schedule evidence from user PDF:", ...input.intakeScheduleLines.map((line) => `- ${line}`)]
+      ? [
+          "",
+          "Schedule and project evidence:",
+          ...input.intakeScheduleLines.map((line) => `- ${line}`),
+        ]
       : [],
     "",
     "Run web_search for EACH of these queries (at least the first four):",
@@ -171,6 +175,40 @@ export async function searchManufacturerSourcesWithOpenAi(input: {
     .filter(Boolean)
     .join("\n");
 
+  return {
+    model: SEARCH_MODEL,
+    tools: ["web_search_preview"],
+    systemPrompt,
+    userPrompt,
+    queryList,
+    allowedDomains,
+    inputSummary: {
+      manufacturer: input.manufacturer,
+      model: input.model ?? null,
+      description: input.description ?? null,
+      manufacturerDomain: input.manufacturerDomain ?? null,
+      intakeScheduleLineCount: input.intakeScheduleLines?.length ?? 0,
+    },
+  };
+}
+
+/**
+ * Tier-2 OEM discovery: run OpenAI web_search for manufacturer product/spec URLs.
+ * Only citation URLs from the response are returned (no invented paths).
+ */
+export async function searchManufacturerSourcesWithOpenAi(input: {
+  manufacturer: string;
+  model?: string | null;
+  description?: string | null;
+  manufacturerDomain?: string | null;
+  queries: readonly string[];
+  intakeScheduleLines?: readonly string[];
+}): Promise<SearchResult[]> {
+  const apiKey = await getOpenAiApiKey();
+
+  const promptTrace = buildOpenAiManufacturerSearchPromptTrace(input);
+  const { allowedDomains, queryList, systemPrompt, userPrompt } = promptTrace;
+  if (queryList.length === 0) return [];
   let res: Response;
   try {
     res = await fetch(OPENAI_RESPONSES, {
@@ -189,17 +227,26 @@ export async function searchManufacturerSourcesWithOpenAi(input: {
       }),
       signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
     });
-  } catch {
-    return [];
+  } catch (error) {
+    throw new Error(
+      `OpenAI web search request failed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 
-  if (!res.ok) return [];
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(
+      `OpenAI web search failed: HTTP ${res.status} ${res.statusText} ${body.slice(0, 500)}`.trim()
+    );
+  }
 
   let data: unknown;
   try {
     data = await res.json();
-  } catch {
-    return [];
+  } catch (error) {
+    throw new Error(
+      `OpenAI web search returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 
   const citationUrls = extractCitationUrls(data);

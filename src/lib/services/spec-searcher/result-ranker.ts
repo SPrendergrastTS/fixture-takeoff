@@ -20,11 +20,12 @@ export function rankSearchResults(results: SearchResult[]): SearchResult[] {
 function scoreResult(result: SearchResult): number {
   let score = SOURCE_PRIORITY[result.sourceTypeGuess] ?? 10;
   score += result.confidence * 20;
-  if (/spec|cut[\s-]?sheet|datasheet|submittal/i.test(result.url)) score += 10;
-  if (/spectral|installation|brochure|test-report|lm-79/i.test(result.url)) score -= 40;
-  if (/reseller|ebay|amazon|alibaba/i.test(result.url)) score -= 30;
-  if (/[?&](?:search|s|q|query)=/i.test(result.url)) score -= 35;
-  if (/\/search(?:\/|$|\?)/i.test(result.url)) score -= 35;
+  const url = typeof result.url === "string" ? result.url : "";
+  if (/spec|cut[\s-]?sheet|datasheet|submittal/i.test(url)) score += 10;
+  if (/spectral|installation|brochure|test-report|lm-79/i.test(url)) score -= 40;
+  if (/reseller|ebay|amazon|alibaba/i.test(url)) score -= 30;
+  if (/[?&](?:search|s|q|query)=/i.test(url)) score -= 35;
+  if (/\/search(?:\/|$|\?)/i.test(url)) score -= 35;
   return score;
 }
 

@@ -126,7 +126,7 @@ export async function prepareBrandBatchContext(input: {
   sitemapPromise?: Promise<void>;
   lineTracker?: BrandBatchLineTracker;
 }): Promise<BrandBatchContext> {
-  const { scratchpad, site } = input;
+  const { scratchpad } = input;
 
   for (const line of input.seedLines ?? []) {
     scratchpad.recordPeer(line);

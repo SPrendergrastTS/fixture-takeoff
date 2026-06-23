@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { normalizeWeEfSpecSheetPdfUrl } from "@/lib/services/fixtureManufacturerWeb.service";
 import { weEfDirectSpecUrlGuesses } from "@/lib/services/spec-searcher/fixture-intake-context";
 import { processSearchCandidate } from "@/lib/services/spec-searcher/evidence-drilldown";
-import { fetchSearchResultSource } from "@/lib/services/spec-searcher/page-fetcher";
-import type { SpecSearchInput } from "@/lib/services/spec-searcher/types";
+import { fetchOfficialSearchResultSource } from "@/lib/services/spec-searcher/page-fetcher";
+import type { FetchedSource, SpecSearchInput } from "@/lib/services/spec-searcher/types";
+
+const liveIt = process.env.RUN_LIVE_OEM_TESTS === "1" ? it : it.skip;
 
 const weefFixture: SpecSearchInput = {
   fixtureId: "weef-l1",
@@ -31,7 +33,7 @@ describe("WE-EF spec fetch", () => {
     expect(normalizeWeEfSpecSheetPdfUrl(bare)).toContain("locale=en-US");
   });
 
-  it(
+  liveIt(
     "fetches and parses FLC220 ordering guide from api.we-ef.com",
     async () => {
       const accumulator = {
@@ -48,7 +50,10 @@ describe("WE-EF spec fetch", () => {
         manufacturerDomain: "we-ef.com",
         rankTokens: ["139-2512", "FLC220"],
         accumulator,
-        fetchOfficial: fetchSearchResultSource,
+        fetchOfficial: (candidateUrl) =>
+          fetchOfficialSearchResultSource(candidateUrl, ["we-ef.com", "api.we-ef.com"], {
+            remainingHeadlessPdfAttempts: 2,
+          }),
         parseGuide: async (source) => {
           const { parseOrderingGuide } = await import(
             "@/lib/services/spec-searcher/ordering-guide-parser"
@@ -81,7 +86,7 @@ describe("WE-EF spec fetch", () => {
     60_000
   );
 
-  it(
+  liveIt(
     "fetches and parses FLC210 ordering guide from flc210-led-gp slug",
     async () => {
       const fixture: SpecSearchInput = {
@@ -117,7 +122,10 @@ describe("WE-EF spec fetch", () => {
           manufacturerDomain: "we-ef.com",
           rankTokens: ["139-2391", "FLC210"],
           accumulator,
-          fetchOfficial: fetchSearchResultSource,
+          fetchOfficial: (candidateUrl) =>
+            fetchOfficialSearchResultSource(candidateUrl, ["we-ef.com", "api.we-ef.com"], {
+              remainingHeadlessPdfAttempts: 2,
+            }),
           parseGuide: async (source) => {
             const { parseOrderingGuide } = await import(
               "@/lib/services/spec-searcher/ordering-guide-parser"
@@ -149,4 +157,60 @@ describe("WE-EF spec fetch", () => {
     },
     60_000
   );
+
+  it("does not accept a failed WE-EF PDF URL as a blocked-but-valid spec", async () => {
+    const accumulator = {
+      bestSource: null as FetchedSource | null,
+      guide: null,
+      evidence: [],
+      validation: { segments: [], unresolvedPlaceholders: [], finalTokens: [] },
+    };
+    const failedUrl =
+      "https://api.we-ef.com/v3/public/luminaires/flc210-led/pdf/flc210-led.pdf?locale=en-US";
+
+    const outcome = await processSearchCandidate(failedUrl, {
+      fixture: {
+        ...weefFixture,
+        fixtureId: "weef-l17",
+        tag: "L17",
+        modelNumberRaw: "139-2391",
+        description: "FLC210 LED",
+        intakeEvidence: [
+          {
+            field: "productName",
+            value: "FLC210 LED",
+            sourceFileId: "doc",
+            sourceFileName: "schedule.pdf",
+            evidenceText: "FLC210 LED Luminaire code: 139-2391",
+            confidence: 0.9,
+          },
+        ],
+      },
+      manufacturer: "WE-EF",
+      manufacturerDomain: "we-ef.com",
+      rankTokens: ["139-2391", "FLC210"],
+      accumulator,
+      fetchOfficial: async (url) => ({
+        url,
+        domain: "api.we-ef.com",
+        title: "",
+        mimeType: "text/plain",
+        text: "",
+        fetchedAt: new Date().toISOString(),
+        fetchStatus: "error",
+        sourceType: "unknown",
+      }),
+      parseGuide: vi.fn(),
+      extractEvidence: vi.fn(() => []),
+      validateGuide: vi.fn(() => ({
+        segments: [],
+        unresolvedPlaceholders: [],
+        finalTokens: [],
+      })),
+    });
+
+    expect(outcome).toBe("fetch_failed");
+    expect(accumulator.specSheetUrl).toBeUndefined();
+    expect(accumulator.bestSource).toBeNull();
+  });
 });

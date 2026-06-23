@@ -5,13 +5,12 @@ const BLOCKED_SEARCH_STATUSES = new Set([
   "conflicting_data",
 ]);
 
-export function isFixtureSearchable(
-  fixture: Pick<
-    FixtureSeed,
-    "tag" | "manufacturerRaw" | "modelNumberRaw" | "description" | "status"
-  >
-): boolean {
-  if (BLOCKED_SEARCH_STATUSES.has(fixture.status)) return false;
+type FixtureSearchFields = Pick<
+  FixtureSeed,
+  "tag" | "manufacturerRaw" | "modelNumberRaw" | "description" | "status"
+>;
+
+export function isFixtureAiEnrichable(fixture: FixtureSearchFields): boolean {
   if (!fixture.tag?.trim()) return false;
 
   return Boolean(
@@ -19,6 +18,11 @@ export function isFixtureSearchable(
       fixture.modelNumberRaw?.trim() ||
       (fixture.description?.trim().length ?? 0) >= 12
   );
+}
+
+export function isFixtureSearchable(fixture: FixtureSearchFields): boolean {
+  if (BLOCKED_SEARCH_STATUSES.has(fixture.status)) return false;
+  return isFixtureAiEnrichable(fixture);
 }
 
 export function searchableFixtureIds(fixtures: FixtureSeed[]): string[] {

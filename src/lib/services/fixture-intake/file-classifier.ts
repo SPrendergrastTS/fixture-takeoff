@@ -18,8 +18,15 @@ const CLASSIFICATION_KEYWORDS: Record<DocumentClassificationType, RegExp[]> = {
   floor_plan: [/\bfloor\s+plan\b/i, /\barchitectural\s+plan\b/i],
   quote: [/\bquote\b/i, /\bquotation\b/i, /\bproposal\b/i, /\bbid\b/i],
   submittal: [/\bsubmittal\b/i, /\bshop\s+drawing\b/i],
-  spec_book: [/\bspecification\b/i, /\bspec\s+book\b/i, /\bproject\s+manual\b/i],
-  catalog: [/\bcatalog\b/i, /\bcut\s+sheet\b/i],
+  spec_book: [/\bspecifications?\b/i, /\bspec\s+book\b/i, /\bproject\s+manual\b/i],
+  catalog: [
+    /\bcatalog\b/i,
+    /\bcut\s+sheet\b/i,
+    /\bdata\s*sheet\b/i,
+    /\bdatasheet\b/i,
+    /\bspec\s*sheet\b/i,
+    /\bproduct\s+specification\b/i,
+  ],
   unknown: [],
 };
 
@@ -52,7 +59,7 @@ export function classifyDocumentFile(
     if (score > 0) scores.set(type, { score, reasons });
   }
 
-  if (SCHEDULE_HEADER_HINT.test(haystack)) {
+  if (SCHEDULE_HEADER_HINT.test(haystack) && !isProductSpecSheetLike(file.filename, haystack)) {
     bump(scores, "fixture_schedule", 0.2, "Schedule-like column headers detected");
   }
 
@@ -82,6 +89,22 @@ export function classifyDocumentFile(
     confidence,
     reasons: best.reasons.slice(0, 6),
   };
+}
+
+function isProductSpecSheetLike(filename: string, haystack: string): boolean {
+  const normalizedFilename = filename.replace(/[_-]+/g, " ");
+  if (
+    /\b(data\s*sheet|datasheet|spec\s*sheet|cut\s*sheet|catalog|product\s+specification)\b/i.test(
+      normalizedFilename
+    )
+  ) {
+    return true;
+  }
+  return (
+    /\b(specifications?\s*[•\-–—]*\s*ordering|product\s+specification|ordering\s+information)\b/i.test(
+      haystack
+    ) && !/\b(schedule\s+of\s+(luminaires?|fixtures?)|fixture\s+schedule|luminaire\s+schedule)\b/i.test(haystack)
+  );
 }
 
 function buildHaystack(

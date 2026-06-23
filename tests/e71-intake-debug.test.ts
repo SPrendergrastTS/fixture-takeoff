@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
@@ -7,9 +8,10 @@ import { parseScheduleRowsFromTableTsv } from "@/lib/services/fixtureScheduleTab
 import { scorePageForLightingFixtureSchedule } from "@/lib/services/fixtureSchedulePdf.service";
 
 const PDF = "./storage/filestore/7c32621d-d5df-40dc-829b-8a3567e3aa5e.pdf";
+const fixtureIt = existsSync(PDF) ? it : it.skip;
 
 describe("e71-user.pdf intake debug", () => {
-  it("parses schedule rows from real upload", async () => {
+  fixtureIt("parses schedule rows from real upload", async () => {
     const bytes = await readFile(PDF);
     const unit = await extractPdfDocument({
       id: "f",

@@ -1,4 +1,4 @@
-import { prisma } from "@/lib/repos/db";
+import { db } from "@/lib/repos/db";
 
 export type FixtureScheduleExtractionRunRow = {
   id: string;
@@ -17,16 +17,28 @@ export type FixtureScheduleExtractionRunRow = {
   updatedAt: Date;
 };
 
+export type FixtureScheduleExtractionRunWithUpload = FixtureScheduleExtractionRunRow & {
+  drawingUpload: {
+    id: string;
+    organizationId: string | null;
+    originalFileName: string;
+    pageCount: number | null;
+    fixtureSchedule: { id: string } | null;
+  } | null;
+};
+
 export async function createFixtureScheduleExtractionRun(
   drawingUploadId: string
 ): Promise<FixtureScheduleExtractionRunRow> {
-  return prisma.fixtureScheduleExtractionRun.create({
+  return db.fixtureScheduleExtractionRun.create({
     data: { drawingUploadId, status: "queued" },
   });
 }
 
-export async function getFixtureScheduleExtractionRunById(id: string) {
-  return prisma.fixtureScheduleExtractionRun.findUnique({
+export async function getFixtureScheduleExtractionRunById(
+  id: string
+): Promise<FixtureScheduleExtractionRunWithUpload | null> {
+  return db.fixtureScheduleExtractionRun.findUnique({
     where: { id },
     include: {
       drawingUpload: {
@@ -39,11 +51,11 @@ export async function getFixtureScheduleExtractionRunById(id: string) {
         },
       },
     },
-  });
+  }) as Promise<FixtureScheduleExtractionRunWithUpload | null>;
 }
 
 export async function getLatestExtractionRunForDrawingUpload(drawingUploadId: string) {
-  return prisma.fixtureScheduleExtractionRun.findFirst({
+  return db.fixtureScheduleExtractionRun.findFirst({
     where: { drawingUploadId },
     orderBy: { createdAt: "desc" },
   });
@@ -64,11 +76,11 @@ export async function updateFixtureScheduleExtractionRun(
     errorMessage: string | null;
   }>
 ): Promise<FixtureScheduleExtractionRunRow> {
-  return prisma.fixtureScheduleExtractionRun.update({ where: { id }, data });
+  return db.fixtureScheduleExtractionRun.update({ where: { id }, data });
 }
 
 export async function markFixtureScheduleExtractionRunRunning(id: string): Promise<boolean> {
-  const r = await prisma.fixtureScheduleExtractionRun.updateMany({
+  const r = await db.fixtureScheduleExtractionRun.updateMany({
     where: { id, status: "queued" },
     data: {
       status: "running",

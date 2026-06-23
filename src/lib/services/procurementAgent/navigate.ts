@@ -112,7 +112,7 @@ export async function runProcurementNavigateAction(input: {
   scratchpad?: BrandScratchpad | null;
 }): Promise<OpenAiFixtureManufacturerSearch | null> {
   const { action, line, site } = input;
-  let search = input.search;
+  const search = input.search;
 
   switch (action) {
     case "ai_web_search": {

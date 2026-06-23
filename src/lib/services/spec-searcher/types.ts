@@ -14,11 +14,14 @@ export type SpecSearchInput = {
   description?: string;
   /** PNG crop from schedule PDF row — used for visual OEM search. */
   referenceImagePng?: Uint8Array;
+  /** Preferred fixture product image, usually a saved source-file crop. */
+  productImageUrl?: string;
   technicalAttributes?: TechnicalAttributes;
   contacts?: FixtureContact[];
   manufacturerDomainHints?: string[];
   intakeEvidence?: FixtureEvidence[];
   searchHints?: string[];
+  projectContextLines?: string[];
 };
 
 export type SearchResultSourceTypeGuess =
@@ -46,6 +49,15 @@ export type SearchAttempt = {
   timestamp: string;
   success: boolean;
   notes?: string;
+  promptTrace?: AiPromptTrace;
+};
+
+export type AiPromptTrace = {
+  model?: string;
+  tools?: string[];
+  systemPrompt?: string;
+  userPrompt?: string;
+  inputSummary?: Record<string, unknown>;
 };
 
 export type FetchedSource = {
@@ -80,11 +92,14 @@ export type OrderingGuideSegment = {
   evidence: string;
 };
 
+export type OrderingGuideOptionRow = Record<string, string>;
+
 export type OrderingGuide = {
   productFamily?: string;
   baseModel?: string;
   structureDescription?: string;
   segments: OrderingGuideSegment[];
+  optionRows?: OrderingGuideOptionRow[];
 };
 
 export type ResolvedFixtureStatus =
@@ -114,6 +129,44 @@ export type UnresolvedPlaceholder = {
   allowedValues?: string[];
 };
 
+export type ConfiguratorMirrorSegmentStatus =
+  | "confirmed"
+  | "inferred_from_valid_option"
+  | "gap"
+  | "conflict"
+  | "optional";
+
+export type ConfiguratorMirrorSegment = {
+  name: string;
+  position: number;
+  required: boolean;
+  allowedValues: string[];
+  /** Current value shown to the user; null means the user must complete the gap. */
+  selectedValue: string | null;
+  /** Agent/source value before user edits, when one exists. */
+  sourceValue: string | null;
+  status: ConfiguratorMirrorSegmentStatus;
+  gap: boolean;
+  reason: string | null;
+};
+
+export type ConfiguratorMirror = {
+  fixtureId: string;
+  tag?: string;
+  manufacturer?: string;
+  manufacturerDomain?: string;
+  productFamily?: string;
+  modelNumberRaw?: string;
+  specSheetUrl?: string;
+  productPageUrl?: string;
+  productImageUrl?: string;
+  orderingGuidePageNumbers?: number[];
+  segments: ConfiguratorMirrorSegment[];
+  assembledModelNumber: string;
+  hasGaps: boolean;
+  gapCount: number;
+};
+
 export type ResolvedFixture = {
   fixtureId: string;
   tag?: string;
@@ -123,6 +176,7 @@ export type ResolvedFixture = {
   productFamily?: string;
   specSheetUrl?: string;
   productPageUrl?: string;
+  productImageUrl?: string;
   finalModelNumber?: string;
   modelNumberRaw?: string;
   unresolvedPlaceholders: UnresolvedPlaceholder[];
@@ -137,6 +191,7 @@ export type ResolvedFixture = {
   rejectedSources: string[];
   searchAttempts: SearchAttempt[];
   nextActions: string[];
+  configuratorMirror?: ConfiguratorMirror;
 };
 
 export type SpecSearchBatchResult = {
@@ -170,7 +225,16 @@ export type SpecFindResult = {
   manufacturer: string;
   manufacturerDomain?: string;
   productPageUrl?: string;
+  productImageUrl?: string;
+  savedProductImageUrl?: string;
+  savedProductImageFileId?: string;
+  savedProductImageFilename?: string;
+  savedProductImageSourceUrl?: string;
   specSheetUrl?: string;
+  savedSpecSheetUrl?: string;
+  savedSpecSheetFileId?: string;
+  savedSpecSheetFilename?: string;
+  savedSpecSheetOriginalUrl?: string;
   fetchedSource?: FetchedSource;
   orderingGuidePreview?: OrderingGuide;
   orderingGuidePageNumbers?: number[];
@@ -179,6 +243,7 @@ export type SpecFindResult = {
   evidence: SpecEvidence[];
   confidence: ConfidenceScore;
   officialSource: boolean;
+  failureReason?: string;
 };
 
 export type SpecFindBatchResult = {

@@ -1,54 +1,97 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { Suspense } from "react";
 
-import { DrawingUploadWizard } from "@/components/drawings/drawing-upload-wizard";
-import { listRecentDrawingUploads } from "@/lib/repos/drawing-upload.repo";
+import { FixtureIntakeWorkbench } from "@/components/fixture-intake/fixture-intake-workbench";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  loadFixtureIntakeWorkbenchInitialData,
+  type FixtureIntakeInitialView,
+} from "@/lib/fixture-intake/intake-server-data";
 
 export const metadata: Metadata = {
-  title: "Uploads",
+  title: "Intake",
 };
 
-export default async function HomePage() {
-  const uploads = await listRecentDrawingUploads({ limit: 12 });
+type HomePageProps = {
+  searchParams: Promise<{
+    documentId?: string | string[];
+    view?: string | string[];
+  }>;
+};
+
+export default function HomePage({ searchParams }: HomePageProps) {
+  return (
+    <Suspense fallback={<FixtureIntakePageFallback />}>
+      <HomePageContent searchParams={searchParams} />
+    </Suspense>
+  );
+}
+
+async function HomePageContent({ searchParams }: HomePageProps) {
+  const params = await searchParams;
+  const documentId = firstParam(params.documentId);
+  const view = intakeViewFromParam(firstParam(params.view));
+  const initialData = await loadFixtureIntakeWorkbenchInitialData({ documentId, view });
+  const initialSearchParams = buildInitialSearchParams(documentId, view);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto p-4 md:p-6">
-      <div>
-        <h2 className="text-lg font-semibold tracking-tight">Fixture schedules</h2>
-        <p className="text-sm text-muted-foreground">
-          Upload architectural PDFs to extract lighting fixture schedules for review.
-        </p>
+    <FixtureIntakeWorkbench
+      key={documentId ?? "new"}
+      initialData={initialData}
+      initialSearchParams={initialSearchParams}
+    />
+  );
+}
+
+function FixtureIntakePageFallback() {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 md:p-6">
+      <div className="space-y-3">
+        <Skeleton className="h-6 w-40" />
+        <Skeleton className="h-8 w-full max-w-sm" />
       </div>
-
-      <DrawingUploadWizard />
-
-      {uploads.length > 0 ? (
-        <div className="flex flex-col gap-3">
-          <h3 className="text-sm font-medium">Recent uploads</h3>
-          <ul className="divide-y rounded-lg border">
-            {uploads.map((upload) => (
-              <li key={upload.id} className="flex items-center justify-between gap-4 px-4 py-3">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">
-                    {upload.label ?? upload.originalFileName}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {upload.fixtureSchedule
-                      ? "Committed"
-                      : "In progress or awaiting review"}
-                  </p>
-                </div>
-                <Link
-                  href={`/${upload.id}/review`}
-                  className="shrink-0 text-sm text-primary underline-offset-4 hover:underline"
-                >
-                  Open
-                </Link>
-              </li>
-            ))}
-          </ul>
+      <div className="min-h-0 flex-1 overflow-hidden rounded-md border">
+        <div className="grid h-9 grid-cols-[minmax(10rem,1fr)_minmax(12rem,1.6fr)_minmax(12rem,1.6fr)_minmax(8rem,1fr)] gap-px border-b bg-border">
+          {["Tag", "Manufacturer", "Model", "Qty"].map((label) => (
+            <div key={label} className="bg-muted px-3 py-2">
+              <span className="text-xs font-medium text-muted-foreground">{label}</span>
+            </div>
+          ))}
         </div>
-      ) : null}
+        <div className="divide-y">
+          {Array.from({ length: 10 }, (_, index) => (
+            <div
+              key={index}
+              className="grid h-9 grid-cols-[minmax(10rem,1fr)_minmax(12rem,1.6fr)_minmax(12rem,1.6fr)_minmax(8rem,1fr)] items-center gap-4 px-3"
+            >
+              <Skeleton className="h-3 w-16" />
+              <Skeleton className="h-3 w-28" />
+              <Skeleton className="h-3 w-36" />
+              <Skeleton className="h-3 w-10" />
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
+}
+
+function firstParam(value: string | string[] | undefined): string | null {
+  if (Array.isArray(value)) return value[0] ?? null;
+  return value ?? null;
+}
+
+function intakeViewFromParam(value: string | null): FixtureIntakeInitialView {
+  if (value === "files") return "files";
+  return "schedule";
+}
+
+function buildInitialSearchParams(
+  documentId: string | null,
+  view: FixtureIntakeInitialView
+): string {
+  const params = new URLSearchParams();
+  if (documentId) params.set("documentId", documentId);
+  if (view === "files") params.set("view", "files");
+  return params.toString();
 }

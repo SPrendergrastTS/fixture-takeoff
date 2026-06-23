@@ -6,6 +6,7 @@ import {
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import {
   ledLinearConfiguratorPageUrlGuesses,
+  ledLinearConfiguratorCategory,
   ledLinearDensityCategory,
 } from "@/lib/services/spec-searcher/fixture-intake-context";
 import { collectPriorityDirectSpecUrls } from "@/lib/services/spec-searcher/evidence-drilldown";
@@ -18,6 +19,15 @@ const L13_FIXTURE: SpecSearchInput = {
   manufacturerNormalized: "LED Linear",
   modelNumberRaw: "XOOLINE HYD HD10 W820 318 B OL LSDCMP IP67",
   description: "XOOLINE HD10",
+};
+
+const L18_FIXTURE: SpecSearchInput = {
+  fixtureId: "l18",
+  tag: "L18",
+  manufacturerRaw: "LED Linear",
+  manufacturerNormalized: "LED Linear",
+  modelNumberRaw: "VENUS SV HE05 W825 XXX DC IP67",
+  description: "VENUS SV HE05 W825 XXX DC IP67",
 };
 
 const USER_SPEC_URL =
@@ -35,6 +45,15 @@ describe("LED Linear configurator spec URLs", () => {
     expect(ledLinearDensityCategory(L13_FIXTURE.modelNumberRaw)).toBe(2);
     expect(ledLinearConfiguratorPageUrlGuesses("XOOLINE HD10", L13_FIXTURE.modelNumberRaw)[0]).toBe(
       "https://www.led-linear.com/products/xooline-ip67/lighting-source/static-white/category/2"
+    );
+  });
+
+  it("maps VENUS SV schedules to the side-view category/7 configurator page", () => {
+    expect(ledLinearConfiguratorCategory("VENUS SV", L18_FIXTURE.modelNumberRaw)).toBe(7);
+    expect(
+      ledLinearConfiguratorPageUrlGuesses("VENUS SV", L18_FIXTURE.modelNumberRaw)[0]
+    ).toBe(
+      "https://www.led-linear.com/products/venus-family-ip67/lighting-source/static-white/category/7"
     );
   });
 

@@ -11,6 +11,7 @@ import {
   submitIntakeUpload,
   subscribeIntakeUploadDialogOpen,
 } from "@/lib/fixture-intake/events";
+import { navigateWorkbench } from "@/lib/fixture-intake/workbench-navigation";
 
 export function IntakeUploadDialogHost() {
   const router = useRouter();
@@ -27,8 +28,10 @@ export function IntakeUploadDialogHost() {
     submitIntakeUpload(payload);
     setOpen(false);
     setBusy(false);
-    if (pathname !== "/intake") {
-      router.push("/intake");
+    if (pathname === "/") {
+      navigateWorkbench({ documentId: null, view: null, mode: "push" });
+    } else {
+      router.push("/");
     }
   }
 

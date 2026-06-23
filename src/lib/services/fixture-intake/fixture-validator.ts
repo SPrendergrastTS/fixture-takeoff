@@ -42,9 +42,32 @@ function summarizeValidationWarnings(
       (f) => f.missingRequiredFields.includes("manufacturer") || f.missingRequiredFields.includes("modelNumber")
     );
     if (missingMfrModel.length > 0) {
-      out.push(
-        `${missingMfrModel.length} fixture(s) have TYPE + description only — manufacturer/model not in PDF table text`
+      const missingManufacturerOnly = missingMfrModel.filter(
+        (f) =>
+          f.missingRequiredFields.includes("manufacturer") &&
+          !f.missingRequiredFields.includes("modelNumber")
       );
+      const missingModelOnly = missingMfrModel.filter(
+        (f) =>
+          f.missingRequiredFields.includes("modelNumber") &&
+          !f.missingRequiredFields.includes("manufacturer")
+      );
+      const missingBoth = missingMfrModel.length - missingManufacturerOnly.length - missingModelOnly.length;
+      if (missingManufacturerOnly.length > 0) {
+        out.push(
+          `${missingManufacturerOnly.length} fixture(s) are missing manufacturer - model/description were extracted for review`
+        );
+      }
+      if (missingModelOnly.length > 0) {
+        out.push(
+          `${missingModelOnly.length} fixture(s) are missing model number - manufacturer/description were extracted for review`
+        );
+      }
+      if (missingBoth > 0) {
+        out.push(
+          `${missingBoth} fixture(s) have tag + description only - manufacturer/model not found in uploaded sources`
+        );
+      }
     } else {
       out.push(`${needsReview.length} fixture(s) need manual review after intake`);
     }
@@ -76,7 +99,7 @@ function validateOne(
 
   if (fixture.tag) {
     const siblings = tagIndex.get(fixture.tag) ?? [];
-    if (siblings.length > 1) {
+    if (siblings.length > 1 && !siblings.some(isCommercialBidComponent)) {
       const mfrs = new Set(siblings.map((s) => s.manufacturerRaw?.trim()).filter(Boolean));
       const models = new Set(siblings.map((s) => s.modelNumberRaw?.trim()).filter(Boolean));
       if (mfrs.size > 1 || models.size > 1) {
@@ -111,6 +134,13 @@ function validateOne(
     conflicts,
     status,
   };
+}
+
+function isCommercialBidComponent(fixture: FixtureCandidate): boolean {
+  return Boolean(
+    fixture.technicalAttributes.bidUnitPrice?.trim() ||
+      fixture.technicalAttributes.bidExtendedPrice?.trim()
+  );
 }
 
 function deriveStatus(

@@ -25,9 +25,7 @@ import {
   pngBufferToDataUrl,
   renderPdfPage,
 } from "@/lib/services/fixtureScheduleAgent/pdfPageRender.service";
-import {
-  isOpenAiConfigured,
-} from "@/lib/services/fixtureScheduleAgent/tools";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 
 const tocPageHintSchema = z.object({
   schedulePageNumbers: z.array(z.number().int().min(1)).max(40).default([]),
@@ -79,7 +77,7 @@ export async function findTableOfContentsPages(
     dpi?: number;
   }
 ): Promise<TocScanResult | null> {
-  if (!isOpenAiConfigured() || options.pageCount === 0) return null;
+  if (options.pageCount === 0) return null;
 
   const pageNumbers =
     options.pageNumbers ?? defaultTocPageNumbers(options.pageCount);
@@ -145,8 +143,9 @@ export async function findTableOfContentsPages(
       hint: clampHintToPageBounds(parsed.data, options.pageCount),
       toggledPages: seen,
     };
-  } catch {
-    return null;
+  } catch (error) {
+    rethrowIfKeyVaultSecretError(error);
+    throw error;
   }
 }
 

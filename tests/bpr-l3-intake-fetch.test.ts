@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
@@ -7,9 +8,11 @@ import { fetchOfficialSearchResultSource } from "@/lib/services/spec-searcher/pa
 import { tryAcceptBlockedOfficialSpecUrl } from "@/lib/services/spec-searcher/evidence-drilldown";
 
 const BPR_PDF = "./storage/fixture-intake/uploads/2f6b8e64-80ad-4923-84ce-93944d4ea315.pdf";
+const bprIt = existsSync(BPR_PDF) ? it : it.skip;
+const liveIt = process.env.RUN_LIVE_OEM_TESTS === "1" ? it : it.skip;
 
 describe("BPR L3 intake + fetch", () => {
-  it("extracts Linea Light Cubit Pro for L3", async () => {
+  bprIt("extracts Linea Light Cubit Pro for L3", async () => {
     const bytes = await readFile(BPR_PDF);
     const pkg = await runFixtureDocumentIntake({
       files: [
@@ -29,7 +32,7 @@ describe("BPR L3 intake + fetch", () => {
     expect(l3?.description).toMatch(/cubit pro/i);
   });
 
-  it("accepts blocked Linea CDN URL when model matches path", async () => {
+  liveIt("accepts blocked Linea CDN URL when model matches path", async () => {
     const url = "https://static.linealight.com/attachment/datasheet/en-GB/77416M12";
     const allowed = allowedDomainsForBrand("Linea Light", "linealight.com");
 

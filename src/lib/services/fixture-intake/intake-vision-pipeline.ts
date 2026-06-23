@@ -2,13 +2,12 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { isOpenAiConfigured } from "@/lib/env";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import { PdfPageRenderCache } from "@/lib/services/fixtureScheduleAgent/pdfPageRender.service";
 import { loadPdfPageItems } from "@/lib/services/fixtureScheduleAgent/pdfTextItems.service";
 import {
   extractZoneText,
   inferRowZoneForTagOnPage,
-  type PdfPageItems,
 } from "@/lib/services/fixtureScheduleAgent/zones";
 import { readFixtureZone } from "@/lib/services/fixtureScheduleAgent/visionRead.service";
 import { appendEvidence } from "@/lib/services/fixture-intake/evidence-builder";
@@ -33,14 +32,6 @@ export async function runIntakeVisionPipeline(input: {
   deterministicCandidates: FixtureCandidate[];
   onStep?: (step: string) => void | Promise<void>;
 }): Promise<IntakeVisionPipelineResult> {
-  if (!isOpenAiConfigured()) {
-    return {
-      candidates: input.deterministicCandidates,
-      warnings: [],
-      usedVision: false,
-    };
-  }
-
   const pdfFiles = input.files.filter((file) => {
     const name = file.filename.toLowerCase();
     return file.content && (file.mimeType.includes("pdf") || name.endsWith(".pdf"));
@@ -60,6 +51,7 @@ export async function runIntakeVisionPipeline(input: {
   const byId = new Map(input.deterministicCandidates.map((candidate) => [candidate.id, { ...candidate }]));
   const renderCache = new PdfPageRenderCache();
   let tempDir: string | null = null;
+  let usedVision = false;
 
   try {
     tempDir = await mkdtemp(join(tmpdir(), "takeoff-intake-vision-"));
@@ -89,7 +81,17 @@ export async function runIntakeVisionPipeline(input: {
 
       if (pageNumbers.length === 0) continue;
 
-      const pageItems = await loadPdfPageItems(storedPath, pageNumbers, renderCache);
+      const pageItems = await loadPdfPageItems(storedPath, pageNumbers, renderCache).catch((error) => {
+        warnings.push(
+          `Vision intake skipped ${file.filename}: ${
+            error instanceof Error ? error.message : String(error)
+          }`
+        );
+        return null;
+      });
+      if (!pageItems) continue;
+      usedVision = true;
+
       const pagesByNumber = new Map(pageItems.map((page) => [page.pageNumber, page]));
 
       await mapWithConcurrency(fileCandidates, VISION_READ_CONCURRENCY, async (candidate) => {
@@ -134,17 +136,13 @@ export async function runIntakeVisionPipeline(input: {
     return {
       candidates: reconciled,
       warnings,
-      usedVision: true,
+      usedVision,
     };
   } catch (error) {
-    warnings.push(
-      `Vision intake failed: ${error instanceof Error ? error.message : String(error)} — using deterministic extraction`
+    rethrowIfKeyVaultSecretError(error);
+    throw new Error(
+      `Vision intake failed: ${error instanceof Error ? error.message : String(error)}`
     );
-    return {
-      candidates: input.deterministicCandidates,
-      warnings,
-      usedVision: false,
-    };
   } finally {
     if (tempDir) {
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);

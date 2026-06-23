@@ -89,7 +89,7 @@ export function deriveFixtureScheduleCommitNominations(input: {
     }
   };
 
-  push(deriveCorrectionNominations(diff, input.previewLines, input.committedLines));
+  push(deriveCorrectionNominations(diff));
   push(deriveManufacturerEnrichmentNominations(input.previewLines, input.committedLines));
   push(
     deriveDescriptionCorrectionNominations(

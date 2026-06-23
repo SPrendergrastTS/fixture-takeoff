@@ -189,11 +189,6 @@ export function getLightingSchedulePageCandidates(
     .slice(0, maxCandidates);
 }
 
-/** @deprecated alias */
-function scorePageForFixtureSchedule(text: string): number {
-  return scorePageForLightingFixtureSchedule(text);
-}
-
 function isLightingFixtureSchedulePage(text: string, scheduleScore: number): boolean {
   if (LIGHTING_SCHEDULE_TITLE.test(text)) return true;
   if (

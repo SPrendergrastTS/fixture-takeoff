@@ -1,9 +1,9 @@
-import { prisma } from "@/lib/repos/db";
+import { db } from "@/lib/repos/db";
 
 import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
 
 export async function getFixtureScheduleByDrawingUploadId(drawingUploadId: string) {
-  return prisma.fixtureSchedule.findUnique({
+  return db.fixtureSchedule.findUnique({
     where: { drawingUploadId },
     include: {
       lines: { orderBy: { sortIndex: "asc" } },
@@ -16,7 +16,7 @@ export async function listRecentFixtureSchedules(input: {
   limit?: number;
 }) {
   const orgId = input.organizationId?.trim();
-  return prisma.fixtureSchedule.findMany({
+  return db.fixtureSchedule.findMany({
     where: orgId ? { organizationId: orgId } : {},
     orderBy: { committedAt: "desc" },
     take: input.limit ?? 20,
@@ -34,7 +34,7 @@ export async function createFixtureScheduleWithLines(input: {
   createdById?: string | null;
   lines: FixtureScheduleLineDraft[];
 }) {
-  return prisma.$transaction(async (tx) => {
+  return db.$transaction(async (tx) => {
     const schedule = await tx.fixtureSchedule.create({
       data: {
         drawingUploadId: input.drawingUploadId,

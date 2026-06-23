@@ -12,7 +12,12 @@ import {
   OEM_REVIEW_FIELD_TITLE,
   scheduleFieldDisplay,
 } from "@/lib/services/fixtureScheduleFieldProvenance.service";
-import { canonicalExtraFieldKey, extraFieldColumnDisplayLabel, FIXTURE_SCHEDULE_FIELD_LABELS } from "@/schemas/fixtureScheduleColumns";
+import {
+  canonicalFieldFromHeader,
+  canonicalExtraFieldKey,
+  extraFieldColumnDisplayLabel,
+  FIXTURE_SCHEDULE_FIELD_LABELS,
+} from "@/schemas/fixtureScheduleColumns";
 import {
   sanitizeFixtureIdentifier,
   splitScheduleProductNameAndModel,
@@ -132,7 +137,7 @@ function extraFieldColumnVisible(
   lines: FixtureScheduleLineDraft[],
   columnKey: string
 ): boolean {
-  return lines.some((line) => extraFieldValue(line.extraFields, columnKey).trim().length > 0);
+  return lines.some((line) => extraFieldDisplay(line, columnKey).value.trim().length > 0);
 }
 
 const headCell = (colClass: string) =>
@@ -216,12 +221,41 @@ const SPEC_FIELDS_AFTER_MODEL_LOOKUP: Record<string, SpecFieldColumn> = Object.f
   ].map((field) => [field.key, field])
 );
 
+const IDENTITY_CANONICAL_FIELDS = new Set([
+  "tag",
+  "quantity",
+  "manufacturer",
+  "productName",
+  "model",
+  "catalogNumber",
+]);
+
+function collectDataBackedExtraFieldColumns(lines: FixtureScheduleLineDraft[]): string[] {
+  const keys = new Set<string>();
+
+  const add = (key: string) => {
+    const trimmed = key.trim();
+    if (!trimmed) return;
+    const duplicateIdentity = canonicalFieldFromHeader(trimmed);
+    if (duplicateIdentity && IDENTITY_CANONICAL_FIELDS.has(duplicateIdentity)) return;
+    keys.add(canonicalExtraFieldKey(trimmed));
+  };
+
+  for (const line of lines) {
+    for (const key of Object.keys(line.extraFields ?? {})) add(key);
+    for (const key of Object.keys(line.manufacturerEnrichment?.filledExtraFields ?? {})) add(key);
+    for (const key of Object.keys(line.manufacturerEnrichment?.oemAdditionalFields ?? {})) add(key);
+  }
+
+  return [...keys].sort((a, b) => a.localeCompare(b));
+}
+
 /**
  * Split the agent-declared schema into the three column buckets the table
  * renders (identity / model / extras), preserving the schema's order while
  * placing canonical fields in their natural cells.
  */
-function splitSchemaColumns(
+export function splitSchemaColumns(
   schema: import("@/schemas/fixtureScheduleAgent").DocumentExtractionPlan,
   lines: FixtureScheduleLineDraft[]
 ): {
@@ -234,6 +268,7 @@ function splitSchemaColumns(
   const extras: string[] = [];
   const identityKeys = new Set(SPEC_FIELDS_AFTER_IDENTITY.map((f) => f.key));
   const seenCanonical = new Set<string>();
+  const seenExtra = new Set<string>();
 
   for (const column of schema.optionalColumns) {
     if (column.kind === "canonical") {
@@ -244,7 +279,20 @@ function splitSchemaColumns(
       else afterModel.push(known);
       continue;
     }
-    if (!extras.includes(column.key)) extras.push(column.key);
+    const duplicateIdentity = canonicalFieldFromHeader(column.key);
+    if (duplicateIdentity && IDENTITY_CANONICAL_FIELDS.has(duplicateIdentity)) {
+      continue;
+    }
+    const extraKey = canonicalExtraFieldKey(column.key);
+    if (!seenExtra.has(extraKey)) {
+      seenExtra.add(extraKey);
+      extras.push(extraKey);
+    }
+  }
+  for (const extraKey of collectDataBackedExtraFieldColumns(lines)) {
+    if (seenExtra.has(extraKey)) continue;
+    seenExtra.add(extraKey);
+    extras.push(extraKey);
   }
 
   // Hide columns that ended up with zero non-empty values (e.g. the agent
@@ -260,18 +308,6 @@ function splitSchemaColumns(
     specFieldsAfterModel: visibleAfterModel,
     sortedExtraFieldColumns: visibleExtras,
   };
-}
-
-function extraFieldValue(
-  extra: Record<string, string> | undefined,
-  columnKey: string
-): string {
-  if (!extra) return "";
-  const canonical = canonicalExtraFieldKey(columnKey);
-  for (const [k, v] of Object.entries(extra)) {
-    if (canonicalExtraFieldKey(k) === canonical) return v;
-  }
-  return "";
 }
 
 function setExtraFieldValue(

@@ -177,7 +177,6 @@ export function ZoomPanImageViewport({
       ref={containerRef}
       className={cn(
         "relative h-full w-full touch-none overflow-hidden select-none",
-        dragging ? "cursor-grabbing" : hasError ? "cursor-default" : isLoading ? "cursor-wait" : "cursor-grab",
         className
       )}
       onPointerDown={onPointerDown}

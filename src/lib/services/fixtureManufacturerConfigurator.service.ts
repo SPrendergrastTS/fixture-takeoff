@@ -25,12 +25,14 @@
 import type { Browser, Page } from "playwright";
 import { z } from "zod";
 
-import { getOpenAiApiKey, isHeadlessRescueConfigured, isOpenAiConfigured } from "@/lib/env";
+import { getOpenAiApiKey, isHeadlessRescueConfigured } from "@/lib/env";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import {
   bestSitemapMatch,
   buildBrandSitemap,
 } from "@/lib/services/fixtureManufacturerBrandSitemap.service";
 import type { BrandSitemap } from "@/lib/services/fixtureManufacturerBrandScratchpad.service";
+import { mergeFilledExtraFields } from "@/lib/services/fixtureScheduleManufacturerGaps";
 import { slugify } from "@/lib/services/fixtureManufacturerUrlTemplate.service";
 import {
   fetchDocumentWithCap,
@@ -542,8 +544,9 @@ export function buildMappingPrompt(input: {
   push("dimming", input.line.dimming);
   push("driver", input.line.driver);
   push("lumens", input.line.lumens);
-  if (input.line.extraFields) {
-    for (const [k, v] of Object.entries(input.line.extraFields)) push(k, v);
+  const extraFields = mergeFilledExtraFields(undefined, input.line.extraFields);
+  if (Object.keys(extraFields).length > 0) {
+    for (const [k, v] of Object.entries(extraFields)) push(k, v);
   }
 
   const scheduleBlock = scheduleFields.map((f) => `  ${f.k} = "${f.v}"`).join("\n") || "  (no spec fields populated)";
@@ -572,11 +575,9 @@ export async function mapScheduleToConfigurator(input: {
   line: FixtureScheduleLineDraft;
   groups: ConfiguratorGroup[];
 }): Promise<{ decisions: ConfiguratorMappingDecision[]; unmapped: string[] } | null> {
-  if (!isOpenAiConfigured()) return null;
   if (input.groups.length === 0) return { decisions: [], unmapped: [] };
 
-  const apiKey = getOpenAiApiKey();
-  if (!apiKey) return null;
+  const apiKey = await getOpenAiApiKey();
 
   const { systemPrompt, userPrompt } = buildMappingPrompt(input);
 
@@ -604,21 +605,32 @@ export async function mapScheduleToConfigurator(input: {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(MAPPING_TIMEOUT_MS),
     });
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI configurator mapping request failed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(
+      `OpenAI configurator mapping failed: HTTP ${res.status} ${res.statusText} ${body.slice(0, 500)}`.trim()
+    );
+  }
   let data: unknown;
   try {
     data = await res.json();
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI configurator mapping returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
   const text = extractResponseText(data);
-  if (!text) return null;
+  if (!text) throw new Error("OpenAI configurator mapping returned no output text.");
   try {
     const parsed = mappingSchema.safeParse(JSON.parse(text));
-    if (!parsed.success) return null;
+    if (!parsed.success) {
+      throw new Error(parsed.error.issues.map((issue) => issue.message).join("; "));
+    }
     return {
       decisions: parsed.data.decisions.map((d) => ({
         groupLabel: d.groupLabel,
@@ -627,8 +639,10 @@ export async function mapScheduleToConfigurator(input: {
       })),
       unmapped: parsed.data.unmapped ?? [],
     };
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI configurator mapping output could not be parsed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -811,9 +825,7 @@ export async function searchOemForCorrectProductUrl(input: {
   officialDomain: string;
   allowedDomains: ReadonlyArray<string>;
 }): Promise<string | null> {
-  if (!isOpenAiConfigured()) return null;
-  const apiKey = getOpenAiApiKey();
-  if (!apiKey) return null;
+  const apiKey = await getOpenAiApiKey();
   const manufacturer = input.line.manufacturer?.trim();
   if (!manufacturer) return null;
 
@@ -871,21 +883,32 @@ export async function searchOemForCorrectProductUrl(input: {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(MAPPING_TIMEOUT_MS),
     });
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI OEM product URL search request failed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(
+      `OpenAI OEM product URL search failed: HTTP ${res.status} ${res.statusText} ${body.slice(0, 500)}`.trim()
+    );
+  }
   let data: unknown;
   try {
     data = await res.json();
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI OEM product URL search returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
   const text = extractResponseText(data);
-  if (!text) return null;
+  if (!text) throw new Error("OpenAI OEM product URL search returned no output text.");
   try {
     const parsed = oemSearchSchema.safeParse(JSON.parse(text));
-    if (!parsed.success) return null;
+    if (!parsed.success) {
+      throw new Error(parsed.error.issues.map((issue) => issue.message).join("; "));
+    }
     const url = safeHttpsUrl(parsed.data.url);
     if (!url) return null;
     const host = hostnameFromUrl(url);
@@ -897,8 +920,10 @@ export async function searchOemForCorrectProductUrl(input: {
       return null;
     }
     return url;
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(
+      `OpenAI OEM product URL search output could not be parsed: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
@@ -920,16 +945,6 @@ export async function configureAndCaptureSpec(input: {
       capturedUrls: [],
     };
   }
-  if (!isOpenAiConfigured()) {
-    return {
-      pdfUrl: null,
-      reason: "OPENAI_API_KEY required for configurator mapping.",
-      groupsDetected: 0,
-      selectionsApplied: 0,
-      capturedUrls: [],
-    };
-  }
-
   let playwright: typeof import("playwright");
   try {
     playwright = await import("playwright");
@@ -1172,13 +1187,8 @@ export async function configureAndCaptureSpec(input: {
       capturedUrls: [...capturedUrls],
     };
   } catch (e) {
-    return {
-      pdfUrl: null,
-      reason: `Configurator browse error: ${e instanceof Error ? e.message : String(e)}`.slice(0, 240),
-      groupsDetected: 0,
-      selectionsApplied: 0,
-      capturedUrls: [],
-    };
+    rethrowIfKeyVaultSecretError(e);
+    throw e;
   } finally {
     try {
       await browser?.close();

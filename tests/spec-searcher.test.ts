@@ -98,6 +98,89 @@ describe("spec searcher agent", () => {
     expect(validation.finalTokens.join(" ")).toContain(formatUnresolvedPlaceholder("Mounting"));
   });
 
+  it("confirms an exact model number found in the OEM source when no guide parses", () => {
+    const validation = validateModelAgainstOrderingGuide({
+      fixture: {
+        fixtureId: "1",
+        modelNumberRaw: "12007306D30",
+      },
+      guide: null,
+      sourceText:
+        "PRODUCT SPECIFICATION EFFEKT/POWER KELVIN CRI Cognac/Cognac Dali 12007306D30",
+    });
+
+    expect(validation.unresolvedPlaceholders).toHaveLength(0);
+    expect(validation.finalTokens).toEqual(["12007306D30"]);
+    expect(validation.segments).toEqual([
+      expect.objectContaining({
+        segment: "Model Number",
+        resolvedToken: "12007306D30",
+        status: "confirmed",
+      }),
+    ]);
+  });
+
+  it("turns unknown schedule tokens into placeholders even when an option matches", () => {
+    const validation = validateModelAgainstOrderingGuide({
+      fixture: {
+        fixtureId: "1",
+        modelNumberRaw: "CPX 2X4 XXX",
+      },
+      guide: {
+        segments: [
+          {
+            name: "Size",
+            position: 0,
+            allowedValues: ["2X4", "2X2"],
+            required: true,
+            evidence: "Size column",
+          },
+          {
+            name: "Finish",
+            position: 1,
+            allowedValues: ["WH", "BK", "XXX"],
+            required: true,
+            evidence: "Finish column",
+          },
+        ],
+      },
+      sourceText: "CPX 2X4 XXX ordering guide Finish WH BK",
+    });
+
+    expect(validation.segments.find((segment) => segment.segment === "Finish")).toEqual(
+      expect.objectContaining({
+        status: "unresolved",
+        intakeToken: "XXX",
+        resolvedToken: formatUnresolvedPlaceholder("Finish"),
+      })
+    );
+    expect(validation.finalTokens).not.toContain("XXX");
+    expect(validation.unresolvedPlaceholders).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          segment: "Finish",
+          allowedValues: ["WH", "BK", "XXX"],
+        }),
+      ])
+    );
+  });
+
+  it("does not confirm exact models containing unknown placeholders without a guide", () => {
+    const validation = validateModelAgainstOrderingGuide({
+      fixture: {
+        fixtureId: "1",
+        modelNumberRaw: "ABC-XXX",
+      },
+      guide: null,
+      sourceText: "ABC-XXX appears in the product text",
+    });
+
+    expect(validation.finalTokens).toEqual([]);
+    expect(validation.unresolvedPlaceholders).toEqual([
+      expect.objectContaining({ segment: "ordering_guide" }),
+    ]);
+  });
+
   it("includes spec sheet segment evidence on resolved fixtures", () => {
     const validation = validateModelAgainstOrderingGuide({
       fixture: { fixtureId: "1", modelNumberRaw: "CPX 2X4 ALO8" },
@@ -201,7 +284,13 @@ describe("spec searcher agent", () => {
 
     const batch = await runSpecSearcher({
       fixtures: [fixture],
-      options: { requireOfficialSource: false, maxSearchAttemptsPerFixture: 4 },
+      options: {
+        fastBatchMode: true,
+        maxHeadlessPdfAttempts: 0,
+        maxSearchAttemptsPerFixture: 4,
+        requireOfficialSource: false,
+        useOpenAiWebSearchFallback: false,
+      },
       runtime: {
         searchProvider: provider,
         fetchSource: async (url) => ({

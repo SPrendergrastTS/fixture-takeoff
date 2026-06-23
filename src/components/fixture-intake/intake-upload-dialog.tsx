@@ -18,7 +18,7 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
 const ACCEPT =
-  ".pdf,.xlsx,.xls,.xlsm,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  ".pdf,.csv,.tsv,.txt,.md,.json,.docx,.xlsx,.xlsm,.zip,application/pdf,text/plain,text/csv,text/tab-separated-values,application/json,application/zip,application/x-zip-compressed,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 type StagedFile = {
   id: string;
@@ -30,11 +30,17 @@ function newId(): string {
 }
 
 function isIntakeFile(file: File): boolean {
-  if (/\.(pdf|xlsx|xls|xlsm)$/i.test(file.name)) return true;
+  if (/\.(pdf|csv|tsv|txt|md|json|docx|xlsx|xlsm|zip)$/i.test(file.name)) return true;
   return (
     file.type === "application/pdf" ||
-    file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
-    file.type === "application/vnd.ms-excel"
+    file.type === "text/plain" ||
+    file.type === "text/csv" ||
+    file.type === "text/tab-separated-values" ||
+    file.type === "application/json" ||
+    file.type === "application/zip" ||
+    file.type === "application/x-zip-compressed" ||
+    file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    file.type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   );
 }
 
@@ -79,7 +85,7 @@ export function IntakeUploadDialog({
     const next = [...staged];
     for (const file of Array.from(incoming)) {
       if (!isIntakeFile(file)) {
-        setError(`"${file.name}" is not a PDF or Excel schedule.`);
+        setError(`"${file.name}" is not a supported project file.`);
         continue;
       }
       next.push({ id: newId(), file });
@@ -102,9 +108,10 @@ export function IntakeUploadDialog({
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
       <DialogContent showCloseButton={!busy} className="gap-4 overflow-x-hidden sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Upload schedules</DialogTitle>
+          <DialogTitle>Upload project files</DialogTitle>
           <DialogDescription>
-            Optionally name this project, then add PDF or Excel fixture schedules to upload.
+            Optionally name this project, then add one or many files. The agent will find the
+            lighting schedule and extract fixture context from everything readable.
           </DialogDescription>
         </DialogHeader>
 
@@ -174,7 +181,7 @@ export function IntakeUploadDialog({
             >
               <UploadIcon className="size-5 text-muted-foreground" />
               <p className="text-sm font-medium">Drop files here or click to browse</p>
-              <p className="text-xs text-muted-foreground">PDF, XLSX, XLS, XLSM</p>
+              <p className="text-xs text-muted-foreground">PDF, Office, CSV, text, JSON, ZIP</p>
             </div>
 
             {staged.length > 0 ? (

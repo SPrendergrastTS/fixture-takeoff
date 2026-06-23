@@ -175,7 +175,7 @@ function extractSpacedOrderCode(tokens: string[]): string | undefined {
   }
 
   if (segments.length === 0) return undefined;
-  if (segments.length === 1 && !/\d/.test(segments[0]!)) return segments[0];
+  if (segments.length === 1 && !/\d/.test(segments[0]!)) return undefined;
   return segments.length > 1 ? segments.join(" ") : undefined;
 }
 

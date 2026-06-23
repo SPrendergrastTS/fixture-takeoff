@@ -1,4 +1,3 @@
-import { fetchFixtureIntake, isRemoteFixtureIntakeConfigured, proxyJson } from "@/lib/fixture-intake/proxy";
 import {
   LocalIntakeError,
   updateLocalIntakeFixtureCanonicalFields,
@@ -19,29 +18,16 @@ export async function PATCH(
     const { fixtureId } = await context.params;
     const body = patchCanonicalFieldsSchema.parse(await req.json());
 
-    if (!isRemoteFixtureIntakeConfigured()) {
-      try {
-        return Response.json(
-          await updateLocalIntakeFixtureCanonicalFields(fixtureId, body.fields, body.page)
-        );
-      } catch (error) {
-        if (error instanceof LocalIntakeError) {
-          return Response.json({ error: error.message }, { status: error.status });
-        }
-        throw error;
+    try {
+      return Response.json(
+        await updateLocalIntakeFixtureCanonicalFields(fixtureId, body.fields, body.page)
+      );
+    } catch (error) {
+      if (error instanceof LocalIntakeError) {
+        return Response.json({ error: error.message }, { status: error.status });
       }
+      throw error;
     }
-
-    return proxyJson(
-      await fetchFixtureIntake(
-        `/fixtures/${encodeURIComponent(fixtureId)}/canonical-fields`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }
-      )
-    );
   } catch (error) {
     if (error instanceof z.ZodError) {
       return Response.json({ error: error.flatten() }, { status: 400 });

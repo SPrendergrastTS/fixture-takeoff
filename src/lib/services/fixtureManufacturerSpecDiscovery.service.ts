@@ -22,7 +22,6 @@ import {
   fetchDocumentWithCap,
   safeHttpsUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
-import { isOpenAiConfigured } from "@/lib/env";
 import { openAiFixtureManufacturerSearchSchema } from "@/schemas/fixtureManufacturerEnrichment";
 import type { BrandScratchpad } from "@/lib/services/fixtureManufacturerBrandScratchpad.service";
 import type {
@@ -92,8 +91,6 @@ export async function runLlmBrowseRescue(input: {
   summary: BrandRescueSummary | null;
 }> {
   const { scratchpad, site, shouldAbort } = input;
-  if (!isOpenAiConfigured()) return { fixtures: input.fixtures, summary: null };
-
   const allowedDomains = site?.allowedDomains ?? (site?.officialDomain ? [site.officialDomain] : []);
   const officialDomain = site?.officialDomain ?? scratchpad.officialDomain;
   const scheduleExtraFieldKeys = collectScheduleExtraFieldKeys(
@@ -193,15 +190,8 @@ export async function runLlmBrowseRescue(input: {
           ),
         },
       });
-    } catch {
-      attempted.push({
-        tag,
-        strategy: "reflection",
-        templateUsed: "llm_browse (proof capture failed)",
-        candidatesTried: triedUrls,
-        outcome: "no_hit",
-      });
-      out.push({ index, line });
+    } catch (error) {
+      throw error;
     }
   }
 
@@ -350,15 +340,8 @@ export async function runHeadlessBrowseRescue(input: {
           ),
         },
       });
-    } catch {
-      attempted.push({
-        tag,
-        strategy: "reflection",
-        templateUsed: "headless_browse (proof capture failed)",
-        candidatesTried: [...triedUrls, fetched.finalUrl],
-        outcome: "no_hit",
-      });
-      out.push({ index, line });
+    } catch (error) {
+      throw error;
     }
     }
   } finally {

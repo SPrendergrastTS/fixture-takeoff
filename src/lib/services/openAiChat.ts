@@ -125,7 +125,7 @@ export async function chatCompletionJson<T = unknown>(
   messages: readonly ChatMessage[],
   options?: ChatJsonOptions
 ): Promise<T> {
-  const apiKey = getOpenAiApiKey();
+  const apiKey = await getOpenAiApiKey();
   const model = options?.model ?? DEFAULT_TEXT_MODEL;
 
   // OpenAI requires the word "JSON" somewhere in the message stream when JSON mode is on.

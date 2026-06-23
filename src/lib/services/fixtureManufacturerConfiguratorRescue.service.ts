@@ -10,7 +10,7 @@
  * This phase maps schedule fields → configurator option labels via LLM, applies
  * each selection in a real browser, then captures the generated PDF URL.
  *
- * Gated by HEADLESS_RESCUE_ENABLED=1 + OPENAI_API_KEY (LLM mapping).
+ * Gated by HEADLESS_RESCUE_ENABLED=1 + Azure Key Vault OpenAI credentials (LLM mapping).
  */
 
 import { isHeadlessRescueConfigured } from "@/lib/env";
@@ -21,6 +21,7 @@ import {
   type CrossFixtureRetryReason,
 } from "@/lib/services/fixtureManufacturerCrossFixture.service";
 import { configureAndCaptureSpec } from "@/lib/services/fixtureManufacturerConfigurator.service";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import {
   fetchDocumentWithCap,
   safeHttpsUrl,
@@ -226,33 +227,9 @@ export async function runConfiguratorRescue(input: {
           ),
         },
       });
-    } catch {
-      attempted.push({
-        tag,
-        strategy: "reflection",
-        templateUsed: "configurator (proof capture failed)",
-        candidatesTried: [...outcome.capturedUrls, fetched.finalUrl],
-        outcome: "no_hit",
-      });
-      const e = line.manufacturerEnrichment;
-      if (e) {
-        const reasonText = `Configurator captured spec PDF at ${fetched.finalUrl}, but proof processing failed — URL saved for manual review.`;
-        out.push({
-          index,
-          line: {
-            ...line,
-            manufacturerEnrichment: {
-              ...e,
-              specSheetUrl: fetched.finalUrl,
-              productPageUrl: outcome.productPageUrl ?? e.productPageUrl ?? null,
-              status: "low_confidence",
-              notes: [e.notes, reasonText].filter(Boolean).join(" — ").slice(0, 500),
-            },
-          },
-        });
-      } else {
-        out.push({ index, line });
-      }
+    } catch (error) {
+      rethrowIfKeyVaultSecretError(error);
+      throw error;
     }
   }
 

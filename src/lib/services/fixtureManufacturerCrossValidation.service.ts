@@ -11,7 +11,10 @@ import {
   isManufacturerConfiguratorUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import { applyManufacturerEnrichmentToLine } from "@/lib/services/fixtureScheduleManufacturerEnrich.service";
-import type { ScheduleGapFieldKey } from "@/lib/services/fixtureScheduleManufacturerGaps";
+import {
+  isDuplicateIdentityExtraFieldKey,
+  type ScheduleGapFieldKey,
+} from "@/lib/services/fixtureScheduleManufacturerGaps";
 import {
   clampManufacturerEnrichmentNotes,
   MANUFACTURER_ENRICH_MIN_CONFIDENCE,
@@ -23,6 +26,11 @@ import type {
 } from "@/schemas/fixtureScheduleExtractionAgent";
 import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
 import { scheduleModelNumber } from "@/schemas/fixtureSchedule";
+import {
+  canonicalExtraFieldKey,
+  consolidateExtraFieldsRecord,
+  normalizeExtraFieldValue,
+} from "@/schemas/fixtureScheduleColumns";
 
 const SPEC_FIELDS: ScheduleGapFieldKey[] = [
   "lampType",
@@ -36,6 +44,15 @@ const SPEC_FIELDS: ScheduleGapFieldKey[] = [
   "lumens",
   "driver",
 ];
+
+function trustedOemExtraFields(
+  enrichment: FixtureManufacturerEnrichment
+): Record<string, string> {
+  return consolidateExtraFieldsRecord({
+    ...(enrichment.filledExtraFields ?? {}),
+    ...(enrichment.oemAdditionalFields ?? {}),
+  }) ?? {};
+}
 
 function normalizeSpecValue(v: string | null | undefined): string {
   return (v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -116,6 +133,27 @@ export function crossValidateScheduleWithOemEvidence(
     }
   }
 
+  const scheduleExtras = consolidateExtraFieldsRecord(line.extraFields) ?? {};
+  const oemExtras = trustedOemExtraFields(enrichment);
+  for (const [key, oemVal] of Object.entries(oemExtras)) {
+    if (isDuplicateIdentityExtraFieldKey(key)) continue;
+    const scheduleVal = scheduleExtras[key]?.trim();
+    if (!scheduleVal) continue;
+    if (!specValuesConflict(scheduleVal, oemVal)) continue;
+    conflicts.push({
+      field: key,
+      scheduleValue: scheduleVal,
+      oemValue: oemVal,
+      message: trusted
+        ? `Schedule ${key} corrected from OEM spec sheet.`
+        : `Schedule ${key} differs from OEM - verify before procurement.`,
+      severity: trusted ? "info" : "warn",
+    });
+    if (!trusted) {
+      humanReviewItems.push(`${key}: schedule "${scheduleVal.slice(0, 40)}" vs OEM "${oemVal.slice(0, 40)}"`);
+    }
+  }
+
   if (!modelVerified && scheduleModel && enrichment.status !== "verified") {
     const specBacked =
       Boolean(enrichment.specSheetUrl?.trim()) &&
@@ -179,9 +217,19 @@ export function synthesizeFixtureRowWithOemEvidence(
         out = { ...out, [key]: oemVal };
       }
     }
-    const extras = { ...(out.extraFields ?? {}) };
-    for (const [key, value] of Object.entries(enrichment.oemAdditionalFields ?? {})) {
-      if (value?.trim() && !extras[key]?.trim()) extras[key] = value.trim();
+    const extras = consolidateExtraFieldsRecord(out.extraFields) ?? {};
+    for (const [key, value] of Object.entries(trustedOemExtraFields(enrichment))) {
+      const trimmedKey = key.trim();
+      const trimmedValue = value?.trim();
+      if (!trimmedKey || !trimmedValue || isDuplicateIdentityExtraFieldKey(trimmedKey)) {
+        continue;
+      }
+      const canonical = canonicalExtraFieldKey(trimmedKey);
+      const normalizedOemValue = normalizeExtraFieldValue(canonical, trimmedValue);
+      const scheduleValue = extras[canonical]?.trim();
+      if (!scheduleValue || specValuesConflict(scheduleValue, normalizedOemValue)) {
+        extras[canonical] = normalizedOemValue;
+      }
     }
     if (Object.keys(extras).length > 0) {
       out = { ...out, extraFields: extras };

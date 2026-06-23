@@ -16,13 +16,6 @@ export type IntakeDocument = {
   classificationReason: string | null;
 };
 
-export type EvidenceHighlight = {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
-
 export type EvidenceItem = {
   id: string | null;
   fieldName: string;
@@ -35,7 +28,6 @@ export type EvidenceItem = {
   column: string | null;
   inferred: boolean;
   extractor: string;
-  highlight?: EvidenceHighlight | null;
 };
 
 export type FixtureSeed = {
@@ -64,6 +56,12 @@ export type FixtureSeed = {
 export type ExtractionResult = {
   document: IntakeDocument;
   fixtures: FixtureSeed[];
+  warnings?: string[];
+};
+
+export type IntakeDocumentSummary = {
+  document: IntakeDocument;
+  fixtureCount: number;
   warnings?: string[];
 };
 

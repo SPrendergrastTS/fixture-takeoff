@@ -3,8 +3,8 @@
  *
  * Calls a vision-capable LLM with the cropped zone image as the primary input
  * plus the deterministic text/TSV/table-parser grounding as a structured
- * evidence block. Falls back to a text-only LLM call and finally to the
- * deterministic table parse when both LLM modes fail.
+ * evidence block. Falls back to a text-only LLM call; OpenAI failures are fatal
+ * so the extraction never silently skips an AI read.
  */
 
 import { z } from "zod";
@@ -13,7 +13,6 @@ import {
   chatCompletionJson,
   DEFAULT_TEXT_MODEL,
   DEFAULT_VISION_MODEL,
-  isNonRetryableOpenAiError,
   type ChatMessage,
 } from "@/lib/services/openAiChat";
 import {
@@ -21,7 +20,7 @@ import {
   pngBufferToDataUrl,
   renderPdfPageRegion,
 } from "@/lib/services/fixtureScheduleAgent/pdfPageRender.service";
-import { isOpenAiConfigured } from "@/lib/env";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import type {
   ZoneObservation,
   ZoneReading,
@@ -89,23 +88,26 @@ ABSOLUTE RULES — read EVERY rule before responding:
 
 If a required field (manufacturer/productName/model) is genuinely absent from the zone, return null for it and add { "label": "_missing_required", "value": "<field> not on schedule" }.`;
 
+const visionObservationResponseSchema = z.object({
+  label: z.string().trim().min(1).max(120),
+  value: z.string().trim().min(1).max(400),
+});
+
 const visionReadResponseSchema = z.object({
-  tag: z.string().trim().min(1).max(80).nullable().optional(),
-  manufacturer: z.string().trim().max(200).nullable().optional(),
-  productName: z.string().trim().max(200).nullable().optional(),
-  model: z.string().trim().max(200).nullable().optional(),
+  tag: nullableTrimmedString(80, { requireValue: true }),
+  manufacturer: nullableTrimmedString(200),
+  productName: nullableTrimmedString(200),
+  model: nullableTrimmedString(200),
   observations: z
-    .array(
-      z.object({
-        label: z.string().trim().min(1).max(120),
-        value: z.string().trim().min(1).max(400),
-      })
-    )
-    .max(40)
+    .preprocess(normalizeVisionObservationList, z.array(visionObservationResponseSchema).max(40))
     .default([]),
 });
 
 type VisionReadResponse = z.infer<typeof visionReadResponseSchema>;
+
+export function parseVisionReadResponse(raw: unknown): VisionReadResponse {
+  return visionReadResponseSchema.parse(raw);
+}
 
 export type VisionReadInput = {
   storedPath: string;
@@ -144,22 +146,12 @@ const TEXT_SYSTEM_PROMPT = `${READ_SYSTEM_PROMPT}
 export async function readFixtureZone(
   input: VisionReadInput
 ): Promise<VisionReadResult> {
-  const fallback = buildFallbackReading(input);
-
   if (canUseTableParseOnly(input)) {
     return {
       reading: buildTableParseReading(input),
       source: "table_parse",
       retries: 0,
     };
-  }
-
-  if (!isOpenAiConfigured()) {
-    const tableOnly = buildTableParseReading(input);
-    if (hasUsefulTableParseReading(tableOnly)) {
-      return { reading: tableOnly, source: "table_parse", retries: 0 };
-    }
-    return { reading: buildFallbackReading(input), source: "table_parse", retries: 0 };
   }
 
   let retries = 0;
@@ -169,10 +161,7 @@ export async function readFixtureZone(
     const vision = await readWithVision(input);
     return { reading: toZoneReading(vision, input, "vision"), source: "vision", retries };
   } catch (err) {
-    if (isNonRetryableOpenAiError(err)) {
-      // No point retrying with text-only; deterministic only.
-      return { reading: fallback, source: "table_parse", retries };
-    }
+    rethrowIfKeyVaultSecretError(err);
     retries++;
   }
 
@@ -180,8 +169,9 @@ export async function readFixtureZone(
   try {
     const text = await readWithText(input);
     return { reading: toZoneReading(text, input, "text"), source: "text", retries };
-  } catch {
-    return { reading: fallback, source: "table_parse", retries };
+  } catch (err) {
+    rethrowIfKeyVaultSecretError(err);
+    throw err;
   }
 }
 
@@ -241,11 +231,11 @@ async function readWithVision(input: VisionReadInput): Promise<VisionReadRespons
     timeoutMs: 90_000,
   });
 
-  return visionReadResponseSchema.parse(raw);
+  return parseVisionReadResponse(raw);
 }
 
 async function readWithText(input: VisionReadInput): Promise<VisionReadResponse> {
-  const basePrompt = `${READ_SYSTEM_PROMPT}\n\n(IMAGE UNAVAILABLE — work from the transcript alone. The transcript was reconstructed from PDF text positions and may contain mis-aligned cells; use your best judgment.)`;
+  const basePrompt = TEXT_SYSTEM_PROMPT;
   const systemPrompt = input.standingRulesPrompt?.trim()
     ? `${basePrompt}\n\n${input.standingRulesPrompt.trim()}`
     : basePrompt;
@@ -260,7 +250,54 @@ async function readWithText(input: VisionReadInput): Promise<VisionReadResponse>
     maxOutputTokens: 800,
     timeoutMs: 60_000,
   });
-  return visionReadResponseSchema.parse(raw);
+  return parseVisionReadResponse(raw);
+}
+
+function nullableTrimmedString(maxLength: number, options?: { requireValue?: boolean }) {
+  const schema = options?.requireValue
+    ? z.string().trim().min(1).max(maxLength)
+    : z.string().trim().max(maxLength);
+  return z.preprocess((value) => normalizeNullableVisionString(value, maxLength), schema.nullable().optional());
+}
+
+function normalizeNullableVisionString(value: unknown, maxLength: number): string | null {
+  return normalizeVisionString(value, maxLength);
+}
+
+function normalizeVisionObservationList(value: unknown): unknown {
+  if (value == null) return [];
+  if (!Array.isArray(value)) return [];
+
+  const observations: Array<{ label: string; value: string }> = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Record<string, unknown>;
+    const label = normalizeVisionString(raw.label, 120);
+    const observationValue = normalizeVisionString(raw.value, 400);
+    if (!label || !observationValue) continue;
+    observations.push({ label, value: observationValue });
+    if (observations.length >= 40) break;
+  }
+  return observations;
+}
+
+function normalizeVisionString(value: unknown, maxLength?: number): string | null {
+  function clamp(text: string): string | null {
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    return maxLength && trimmed.length > maxLength ? trimmed.slice(0, maxLength).trim() : trimmed;
+  }
+
+  if (typeof value === "string") {
+    return clamp(value);
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return clamp(String(value));
+  }
+  if (typeof value === "boolean") {
+    return clamp(String(value));
+  }
+  return null;
 }
 
 function buildUserTextEvidence(input: VisionReadInput): string {
@@ -401,22 +438,6 @@ function toZoneReading(
   };
 }
 
-function buildFallbackReading(input: VisionReadInput): ZoneReading {
-  const pageNumber = input.rects[0]?.pageNumber ?? 1;
-  return {
-    tag: input.expectedTag.trim().toUpperCase(),
-    manufacturer: null,
-    productName: input.groundingProductName ?? null,
-    model: input.groundingModel ?? null,
-    pageNumber,
-    rects: input.rects,
-    observations: [],
-    extractionConflicts: [],
-    source: "table_parse",
-    readError: true,
-  };
-}
-
 function buildTableParseReading(input: VisionReadInput): ZoneReading {
   const pageNumber = input.rects[0]?.pageNumber ?? 1;
   return {
@@ -431,14 +452,6 @@ function buildTableParseReading(input: VisionReadInput): ZoneReading {
     source: "table_parse",
     readError: false,
   };
-}
-
-function hasUsefulTableParseReading(reading: ZoneReading): boolean {
-  return Boolean(
-    reading.manufacturer?.trim() ||
-      reading.productName?.trim() ||
-      reading.model?.trim()
-  );
 }
 
 function canUseTableParseOnly(input: VisionReadInput): boolean {

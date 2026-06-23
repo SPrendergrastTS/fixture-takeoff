@@ -62,7 +62,7 @@ describe("fixtureManufacturerDeterministicSearch", () => {
 
   it("maps Light Projects minispot descriptions to product-range slugs", () => {
     expect(lightProjectsProductSlugsFromContext("LEDSTAR Minispotlight", null)).toContain(
-      "light-projects-mini-spot"
+      "ledstar-ultimate-mini-spotlight"
     );
   });
 
@@ -72,19 +72,16 @@ describe("fixtureManufacturerDeterministicSearch", () => {
       "4531 0 00 1 0 - 927 70"
     );
     expect(urls).toContain(
-      "https://designlightprojects.co.uk/product-ranges/light-projects/light-projects-mini-spot/"
+      "https://lightprojects.co.uk/product-ranges/light-projects/light-projects-interior_exterior/ledstar_ultimate/ledstar_ultimate_mini/ledstar-ultimate-mini-spotlight/"
     );
-    expect(urls.some((url) => url.includes("453100010927"))).toBe(true);
-    expect(urls).toContain(
-      "https://designlightprojects.co.uk/downloads/specs/lp-ms-12.pdf"
-    );
+    expect(urls.some((url) => url.includes("453100000-LEDStar-Mini"))).toBe(true);
   });
 
   it("returns ranked Light Projects candidates without relying on live fetch", async () => {
     const site = {
       manufacturer: "Light Projects",
-      officialDomain: "designlightprojects.co.uk",
-      allowedDomains: ["designlightprojects.co.uk", "lightprojects.co.uk"],
+      officialDomain: "lightprojects.co.uk",
+      allowedDomains: ["lightprojects.co.uk"],
       confidence: 0.85,
     };
     const line = {
@@ -98,14 +95,35 @@ describe("fixtureManufacturerDeterministicSearch", () => {
     };
     const urls = await rankManufacturerProductUrlCandidates(line, site);
     expect(urls.length).toBeGreaterThan(0);
-    expect(urls.some((url) => url.includes("light-projects-mini-spot"))).toBe(true);
+    expect(urls.some((url) => url.includes("ledstar-ultimate-mini-spotlight"))).toBe(true);
+  });
+
+  it("prefers LED Linear configurator pages over generic guessed PDF URLs", async () => {
+    const site = {
+      manufacturer: "LED Linear",
+      officialDomain: "led-linear.com",
+      allowedDomains: ["led-linear.com"],
+      confidence: 0.85,
+    };
+    const line = {
+      tag: "L18",
+      manufacturer: "LED Linear",
+      model: "VENUS SV HE05 W825 XXX DC IP67",
+      catalogNumber: null,
+      productName: "VENUS SV",
+      description: "VENUS SV",
+      scheduleDescription: "VENUS SV",
+    };
+    const urls = await rankManufacturerProductUrlCandidates(line, site);
+    expect(urls[0]).toMatch(/venus-family-ip67\/(?:lighting-source\/static-white\/category\/7|venus-white-side-view-ip67\/7\/configure)/);
+    expect(urls.some((url) => url.includes("/downloads/specs/"))).toBe(false);
   });
 
   it("penalizes OEM site search result URLs", () => {
     const searchUrl =
       "https://lightprojects.co.uk/products/?search=LEDSTARMinispotlight&product_orderby=default";
     const productUrl =
-      "https://designlightprojects.co.uk/product-ranges/light-projects/light-projects-mini-spot/";
+      "https://lightprojects.co.uk/product-ranges/light-projects/light-projects-interior_exterior/ledstar_ultimate/ledstar_ultimate_mini/ledstar-ultimate-mini-spotlight/";
     const searchScore = scoreProductUrlForTokens(searchUrl, ["LEDSTAR", "Minispotlight"]);
     const productScore = scoreProductUrlForTokens(productUrl, ["LEDSTAR", "Minispotlight"]);
     expect(searchScore).toBeLessThan(productScore);

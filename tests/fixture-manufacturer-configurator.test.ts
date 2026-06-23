@@ -74,6 +74,26 @@ describe("buildMappingPrompt", () => {
     expect(userPrompt).toContain('Finish = "Anthracite"');
   });
 
+  it("canonicalizes duplicate extra fields in the user prompt", () => {
+    const { userPrompt } = buildMappingPrompt({
+      line: mkLine({
+        extraFields: {
+          "IP rating": "IP66",
+          "Ingress protection": "IP66",
+          "Colour rendering (CRI)": "80+ CRI",
+          Productname: "duplicate identity",
+        },
+      }),
+      groups,
+    });
+
+    expect(userPrompt).toContain('IP = "IP66"');
+    expect(userPrompt).toContain('CRI = "80+"');
+    expect(userPrompt).not.toContain("IP rating");
+    expect(userPrompt).not.toContain("Ingress protection");
+    expect(userPrompt).not.toContain("Productname");
+  });
+
   it("includes every configurator group with its options + selection marker", () => {
     const { userPrompt } = buildMappingPrompt({ line: mkLine(), groups });
     expect(userPrompt).toContain('"Length" (buttons)');

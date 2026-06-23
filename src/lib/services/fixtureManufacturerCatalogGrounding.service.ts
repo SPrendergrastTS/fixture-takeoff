@@ -17,7 +17,6 @@ import {
   matchScheduleConfigTokensOnDocument,
   normalizeManufacturerCatalogUrl,
   oemProductUrlPlausible,
-  safeHttpsUrl,
 } from "@/lib/services/fixtureManufacturerWeb.service";
 import type { OpenAiFixtureManufacturerSearch } from "@/schemas/fixtureManufacturerEnrichment";
 import {

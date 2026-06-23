@@ -14,7 +14,7 @@ import type { PdfRect } from "@/lib/services/fixtureScheduleAgent/pdfPageRender.
 import type { PdfTextItem } from "@/lib/services/fixtureScheduleAgent/zones";
 
 export const ORDERING_GUIDE_HEADER_RE =
-  /\b(order(?:ing)?\s*(?:guide|code|number)|catalog\s*(?:number|#|no\.?)|model\s*(?:number|#|no\.?|code)|configuration\s*(?:guide|chart|table)|how\s+to\s+order|product\s+code|cat\.?\s*no\.?|example\s+specification|configurations|part\s*id|light\s+distribution|cable\s+type)\b/i;
+  /\b(order(?:ing)?\s*(?:guide|code|number)|catalog\s*(?:number|#|no\.?)|model\s*(?:number|#|no\.?|code)|configuration\s*(?:guide|chart|table)|how\s+to\s+order|product\s+code|product\s+specification|produktfakta|cat\.?\s*no\.?|art\.?|example\s+specification|configurations|part\s*id|light\s+distribution|cable\s+type|effekt\s*\/\s*power|internal\s+shade)\b/i;
 
 const SUPPLEMENTARY_SPEC_SECTION_RE =
   /\b(?:DRIVERS|ACCESSORIES|FACTORY\s+FITTED\s+OPTIONS)\b/i;
@@ -223,7 +223,7 @@ export function detectExampleSpecificationGuideRect(
   }
 
   const pad = 14;
-  let rect: PdfRect = {
+  const rect: PdfRect = {
     x: Math.max(0, minX - pad),
     y: Math.max(0, minY - pad),
     width: Math.min(pageWidth, maxX - minX + pad * 2),
@@ -277,6 +277,10 @@ function scoreOrderingGuidePreviewPage(items: readonly PdfTextItem[]): number {
   if (/\bconfigurations?\b/i.test(text)) score += 55;
   if (/\bpart\s*id\b/i.test(text)) score += 35;
   if (/\bcatalog\s*(?:number|#|no\.?)\b/i.test(text)) score += 30;
+  if (/\b(?:PRODUKTFAKTA\s*\/\s*)?PRODUCT\s+SPECIFICATION\b/i.test(text)) score += 45;
+  if (/\bART\.?\b/i.test(text)) score += 30;
+  if (/\bEFFEKT\s*\/\s*POWER\b/i.test(text)) score += 18;
+  if (/\bINTERNAL\s+SHADE\b/i.test(text)) score += 18;
   if (/\bexample\s+specification\b/i.test(text)) score += 50;
   if (/\border(?:ing)?\s*(?:guide|code|number)\b/i.test(text)) score += 25;
   score += items.filter((it) => isOrderingGuideAnchorText(it.str)).length * 8;
@@ -322,13 +326,20 @@ export async function findBestOrderingGuidePreviewTarget(
       const cropRect = detectOrderingGuideViewportRect(items, width, height);
       if (!cropRect) continue;
       const score = scoreOrderingGuidePreviewPage(items);
-      if (!best || score > best.score || (score === best.score && pageNumber < best.pageNumber)) {
+      const isPreferredPage = pageNumber === preferredPage;
+      const bestIsPreferredPage = best?.pageNumber === preferredPage;
+      if (
+        !best ||
+        score > best.score ||
+        (score === best.score &&
+          (isPreferredPage || (!bestIsPreferredPage && pageNumber < best.pageNumber)))
+      ) {
         best = { pageNumber, cropRect, score };
       }
       if (
         preferredPage != null &&
         pageNumber === preferredPage &&
-        score >= 40
+        score > 0
       ) {
         break;
       }
@@ -353,7 +364,7 @@ export async function loadPdfPageViewportItems(
   }).promise;
 
   try {
-    return loadPdfPageViewportItemsFromDoc(doc, pageNumber);
+    return await loadPdfPageViewportItemsFromDoc(doc, pageNumber);
   } finally {
     await doc.destroy();
   }

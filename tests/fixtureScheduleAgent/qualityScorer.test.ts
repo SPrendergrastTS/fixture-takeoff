@@ -134,6 +134,50 @@ describe("computeQualityScorecard", () => {
     expect(card.oemConfirmedRate).toBe(0.9);
     expect(card.oemConfirmedRate).toBeGreaterThanOrEqual(0.85);
   });
+
+  it("counts extra columns by canonical key and OEM-filled values", () => {
+    const plan: DocumentExtractionPlan = {
+      ...PLAN,
+      optionalColumns: [
+        {
+          key: "IP",
+          label: "IP",
+          kind: "extra",
+          fillRate: 1,
+          enrichmentPriority: "fill_only_if_missing",
+          sourceLabels: ["IP rating"],
+        },
+      ],
+    };
+    const lines = [
+      lineWith({ tag: "L1", extraFields: { "IP rating": "IP65" } }),
+      lineWith({
+        tag: "L2",
+        manufacturerEnrichment: {
+          status: "verified",
+          confidence: 1,
+          filledExtraFields: { IP: "IP66" },
+        },
+      }),
+      lineWith({
+        tag: "L3",
+        manufacturerEnrichment: {
+          status: "verified",
+          confidence: 1,
+          oemAdditionalFields: { "Ingress protection": "IP67" },
+        },
+      }),
+    ];
+
+    const card = computeQualityScorecard({
+      plan,
+      lines,
+      readings: lines.map((l) => reading(l.tag)),
+    });
+
+    expect(card.schemaFitness).toBe(1);
+    expect(card.passed).toBe(true);
+  });
 });
 
 describe("generatePlanRevision", () => {
@@ -150,5 +194,46 @@ describe("generatePlanRevision", () => {
     const revision = generatePlanRevision({ plan: PLAN, scorecard: card, lines });
     expect(revision.droppedColumnKeys).toContain("Sparse");
     expect(revision.rationale).toContain("Dropped");
+  });
+
+  it("does not drop extra columns filled through canonical aliases or OEM enrichment", () => {
+    const plan: DocumentExtractionPlan = {
+      ...PLAN,
+      optionalColumns: [
+        {
+          key: "IP",
+          label: "IP",
+          kind: "extra",
+          fillRate: 0.5,
+          enrichmentPriority: "fill_only_if_missing",
+          sourceLabels: ["IP rating"],
+        },
+      ],
+    };
+    const lines = [
+      lineWith({ tag: "L1", extraFields: { "IP rating": "IP65" } }),
+      lineWith({
+        tag: "L2",
+        manufacturerEnrichment: {
+          status: "verified",
+          confidence: 1,
+          oemAdditionalFields: { "Ingress protection": "IP66" },
+        },
+      }),
+    ];
+    const revision = generatePlanRevision({
+      plan,
+      scorecard: {
+        requiredCoverage: 1,
+        conflictRate: 0,
+        schemaFitness: 0.05,
+        oemConfirmedRate: 1,
+        passed: false,
+        notes: ["Schema fitness 5% < 40%."],
+      },
+      lines,
+    });
+
+    expect(revision.droppedColumnKeys).not.toContain("IP");
   });
 });

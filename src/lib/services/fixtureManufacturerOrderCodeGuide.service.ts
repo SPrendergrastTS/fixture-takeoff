@@ -83,8 +83,17 @@ export function tokenMatchesGuideColumn(token: string, column: string): boolean 
   if (c.includes("nominal lumens")) {
     return /^\d+\/\d+$/.test(token.trim()) || /^\d{1,2}\/$/.test(token.trim()) || /^\d{2}$/.test(t);
   }
+  if (c.includes("rated input") || c.includes("watt") || c.includes("power")) {
+    return /^\d+(?:\.\d+)?\s*W$/.test(t) || /^\d+(?:\.\d+)?$/.test(t);
+  }
   if (c.includes("aperture") || c.includes("trim")) {
     return /^(AR|PR|WR|WTR|GR|WT)$/.test(t);
+  }
+  if (c.includes("beam") || c.includes("optic")) {
+    return /^\d{1,3}[A-Z]?D?$/.test(t);
+  }
+  if (c.includes("ip") || c.includes("ingress") || c.includes("environment")) {
+    return /^(?:IP)?\d{2}$/.test(t);
   }
   if (c === "finish") {
     return /^(LS|LD|RAL\d{4}|\d{4})$/.test(t);
@@ -95,7 +104,7 @@ export function tokenMatchesGuideColumn(token: string, column: string): boolean 
   if (c.includes("light distribution")) {
     return /gobo|projector|symmetric|\[GP\]/i.test(t);
   }
-  if (c.includes("dimming")) {
+  if (c.includes("dimming") || c.includes("control")) {
     return /^(0-10V|1-10V|DALI|DMX|TRIAC|FORWARDPHASE)$/i.test(t.replace(/\s+/g, ""));
   }
   if (c === "voltage") {
@@ -111,6 +120,9 @@ export function tokenMatchesGuideColumn(token: string, column: string): boolean 
   }
   if (c === "length") {
     return /FT$/.test(t) || /^\d+(\.\d+)?'$/.test(t) || /^\d+(\.\d+)?FT$/i.test(t);
+  }
+  if (c === "size" || c.includes("dimension") || c.includes("diameter")) {
+    return /^\d+(?:\.\d+)?(?:MM|CM|IN|")?$/.test(t);
   }
   if (c === "cri") {
     return /^\d{2,3}CRI$/.test(t) || /^80CRI$|^90CRI$|^70CRI$/.test(t);
@@ -208,7 +220,7 @@ function resolveGuideColumns(
   }
   const defaults = defaultOrderingGuideColumnsForSchedule(scheduleModel);
   if (defaults.length > 0) return defaults;
-  return scheduleModelConfigTokens(scheduleModel).map((token, index) =>
+  return scheduleModelConfigTokens(scheduleModel).map((_, index) =>
     index === 0 ? "Series" : `Segment ${index + 1}`
   );
 }

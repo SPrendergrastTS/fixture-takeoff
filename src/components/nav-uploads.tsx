@@ -1,10 +1,8 @@
 "use client"
 
 import * as React from "react"
-import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 
-import { IntakeDocumentStatusIndicator } from "@/components/fixture-intake/intake-document-status-indicator"
 import { IntakeDocumentActionsMenu } from "@/components/fixture-intake/intake-document-actions-menu"
 import {
   SidebarGroup,
@@ -13,59 +11,92 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSkeleton,
 } from "@/components/ui/sidebar"
-import type { ExtractionResult, IntakeDocument } from "@/lib/fixture-intake/types"
+import type { IntakeDocument, IntakeDocumentSummary } from "@/lib/fixture-intake/types"
 import {
-  subscribeIntakeAgentActivity,
+  subscribeIntakeDocumentRenamed,
   subscribeIntakeDocumentsChanged,
-  isIntakeAgentRunning,
 } from "@/lib/fixture-intake/events"
+import { loadIntakeDocumentSummaries } from "@/lib/fixture-intake/document-history-client"
+import {
+  navigateWorkbench,
+  useWorkbenchSearchParams,
+} from "@/lib/fixture-intake/workbench-navigation"
 
 type UploadItem = {
   document: IntakeDocument
   fixtureCount: number
 }
 
-export function NavUploads() {
-  const searchParams = useSearchParams()
+let cachedUploadItems: UploadItem[] | null = null
+
+export function NavUploads({
+  initialUploads,
+}: {
+  initialUploads?: IntakeDocumentSummary[]
+}) {
+  const nextSearchParams = useSearchParams()
+  const searchParams = useWorkbenchSearchParams(nextSearchParams.toString())
   const selectedDocumentId = searchParams.get("documentId")
-  const [uploads, setUploads] = React.useState<UploadItem[]>([])
-  const [, setAgentActivityVersion] = React.useState(0)
+  const [uploads, setUploads] = React.useState<UploadItem[]>(() =>
+    initialUploadItems(initialUploads)
+  )
+  const [isLoading, setIsLoading] = React.useState(
+    !initialUploads && !cachedUploadItems
+  )
+  const hasInitialUploadsRef = React.useRef(Boolean(initialUploads || cachedUploadItems))
+  const uploadsLengthRef = React.useRef(uploads.length)
 
   React.useEffect(() => {
-    return subscribeIntakeAgentActivity(() => {
-      setAgentActivityVersion((version) => version + 1)
-    })
-  }, [])
+    uploadsLengthRef.current = uploads.length
+  }, [uploads.length])
 
   React.useEffect(() => {
     let cancelled = false
+    let loadSeq = 0
 
-    async function loadUploads() {
+    async function loadUploads(force = false) {
+      const seq = ++loadSeq
+      setIsLoading((current) => (uploadsLengthRef.current === 0 ? true : current))
       try {
-        const response = await fetch("/api/fixture-intake/documents", { cache: "no-store" })
-        const history = (await response.json()) as ExtractionResult[]
-        if (!cancelled && response.ok) {
-          setUploads(
-            history.map((item) => ({
-              document: item.document,
-              fixtureCount: item.fixtures.length,
-            }))
-          )
+        const history = await loadIntakeDocumentSummaries({ force })
+        if (!cancelled && seq === loadSeq) {
+          const nextUploads = uploadItemsFromSummaries(history)
+          cachedUploadItems = nextUploads
+          uploadsLengthRef.current = nextUploads.length
+          setUploads(nextUploads)
         }
       } catch {
-        if (!cancelled) setUploads([])
+        if (!cancelled && seq === loadSeq && uploadsLengthRef.current === 0) setUploads([])
+      } finally {
+        if (!cancelled && seq === loadSeq) {
+          setIsLoading(false)
+        }
       }
     }
 
-    void loadUploads()
+    if (!hasInitialUploadsRef.current) void loadUploads()
     const unsubscribe = subscribeIntakeDocumentsChanged(() => {
-      void loadUploads()
+      void loadUploads(true)
+    })
+    const unsubscribeRename = subscribeIntakeDocumentRenamed((document) => {
+      setUploads((current) => {
+        const nextUploads = current.map((upload) =>
+          upload.document.id === document.id
+            ? { ...upload, document: { ...upload.document, ...document } }
+            : upload
+        )
+        cachedUploadItems = nextUploads
+        uploadsLengthRef.current = nextUploads.length
+        return nextUploads
+      })
     })
 
     return () => {
       cancelled = true
       unsubscribe()
+      unsubscribeRename()
     }
   }, [])
 
@@ -73,41 +104,123 @@ export function NavUploads() {
     <SidebarGroup className="group-data-[collapsible=icon]:hidden">
       <SidebarGroupLabel>Projects</SidebarGroupLabel>
       <SidebarGroupContent>
-        {uploads.length > 0 ? (
-        <SidebarMenu>
-          {uploads.map((upload) => (
-            <SidebarMenuItem key={upload.document.id}>
-              <SidebarMenuButton
-                size="sm"
-                tooltip={
-                  upload.document.projectName
-                    ? `${upload.document.projectName} · ${upload.document.filename}`
-                    : upload.document.filename
-                }
-                isActive={selectedDocumentId === upload.document.id}
-                render={<Link href={`/intake?documentId=${encodeURIComponent(upload.document.id)}`} />}
-              >
-                <IntakeDocumentStatusIndicator
-                  document={upload.document}
-                  fixtureCount={upload.fixtureCount}
-                  isAgentRunning={isIntakeAgentRunning(upload.document.id)}
-                  className="text-sidebar-foreground/70"
-                />
-                <span className="min-w-0 truncate">
-                  {upload.document.projectName || upload.document.filename}
-                </span>
-              </SidebarMenuButton>
-              <IntakeDocumentActionsMenu
-                documentId={upload.document.id}
-                filename={upload.document.filename}
-                projectName={upload.document.projectName}
-                variant="sidebar"
-              />
-            </SidebarMenuItem>
-          ))}
-        </SidebarMenu>
+        {isLoading ? (
+          <NavUploadsSkeletonRows />
+        ) : uploads.length > 0 ? (
+          <NavUploadsList uploads={uploads} selectedDocumentId={selectedDocumentId} />
         ) : null}
       </SidebarGroupContent>
     </SidebarGroup>
+  )
+}
+
+function initialUploadItems(initialUploads: IntakeDocumentSummary[] | undefined): UploadItem[] {
+  if (initialUploads) {
+    const items = uploadItemsFromSummaries(initialUploads)
+    cachedUploadItems = items
+    return items
+  }
+  return cachedUploadItems ?? []
+}
+
+function uploadItemsFromSummaries(summaries: IntakeDocumentSummary[]): UploadItem[] {
+  return summaries.map((item) => ({
+    document: item.document,
+    fixtureCount: item.fixtureCount,
+  }))
+}
+
+export function NavUploadsFallback({
+  initialUploads,
+}: {
+  initialUploads?: IntakeDocumentSummary[]
+}) {
+  const uploads = cachedUploadItems ?? uploadItemsFromSummaries(initialUploads ?? [])
+  return (
+    <SidebarGroup className="group-data-[collapsible=icon]:hidden">
+      <SidebarGroupLabel>Projects</SidebarGroupLabel>
+      <SidebarGroupContent>
+        {uploads.length > 0 ? (
+          <NavUploadsList uploads={uploads} selectedDocumentId={null} showActions={false} />
+        ) : (
+          <NavUploadsSkeletonRows />
+        )}
+      </SidebarGroupContent>
+    </SidebarGroup>
+  )
+}
+
+export function NavUploadsSkeleton() {
+  return (
+    <SidebarGroup className="group-data-[collapsible=icon]:hidden">
+      <SidebarGroupLabel>Projects</SidebarGroupLabel>
+      <SidebarGroupContent>
+        <NavUploadsSkeletonRows />
+      </SidebarGroupContent>
+    </SidebarGroup>
+  )
+}
+
+function NavUploadsList({
+  uploads,
+  selectedDocumentId,
+  showActions = true,
+}: {
+  uploads: UploadItem[]
+  selectedDocumentId: string | null
+  showActions?: boolean
+}) {
+  return (
+    <SidebarMenu>
+      {uploads.map((upload) => (
+        <SidebarMenuItem key={upload.document.id}>
+          <SidebarMenuButton
+            type="button"
+            size="sm"
+            tooltip={
+              upload.document.projectName
+                ? `${upload.document.projectName} - ${upload.document.filename}`
+                : upload.document.filename
+            }
+            isActive={selectedDocumentId === upload.document.id}
+            onClick={() =>
+              navigateWorkbench({
+                documentId: upload.document.id,
+                view: null,
+                mode: "push",
+              })
+            }
+          >
+            <span className="min-w-0 truncate">
+              {upload.document.projectName || upload.document.filename}
+            </span>
+          </SidebarMenuButton>
+          {showActions ? (
+            <IntakeDocumentActionsMenu
+              documentId={upload.document.id}
+              filename={upload.document.filename}
+              projectName={upload.document.projectName}
+              variant="sidebar"
+            />
+          ) : null}
+        </SidebarMenuItem>
+      ))}
+    </SidebarMenu>
+  )
+}
+
+function NavUploadsSkeletonRows() {
+  return (
+    <SidebarMenu aria-label="Loading projects">
+      <SidebarMenuItem>
+        <SidebarMenuSkeleton width="66%" />
+      </SidebarMenuItem>
+      <SidebarMenuItem>
+        <SidebarMenuSkeleton width="78%" />
+      </SidebarMenuItem>
+      <SidebarMenuItem>
+        <SidebarMenuSkeleton width="58%" />
+      </SidebarMenuItem>
+    </SidebarMenu>
   )
 }

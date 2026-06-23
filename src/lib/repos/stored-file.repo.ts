@@ -1,13 +1,13 @@
-import { prisma } from "@/lib/repos/db";
+import { db } from "@/lib/repos/db";
 
 export async function listStoredFiles() {
-  return prisma.storedFile.findMany({
+  return db.storedFile.findMany({
     orderBy: { createdAt: "desc" },
   });
 }
 
 export async function findStoredFileById(id: string) {
-  return prisma.storedFile.findUnique({ where: { id } });
+  return db.storedFile.findUnique({ where: { id } });
 }
 
 export async function createStoredFile(data: {
@@ -16,9 +16,9 @@ export async function createStoredFile(data: {
   mimeType: string;
   sizeBytes: number;
 }) {
-  return prisma.storedFile.create({ data });
+  return db.storedFile.create({ data });
 }
 
 export async function deleteStoredFileById(id: string) {
-  return prisma.storedFile.delete({ where: { id } });
+  return db.storedFile.delete({ where: { id } });
 }

@@ -24,10 +24,7 @@ import {
   formatColumnLabel,
 } from "@/lib/services/fixtureScheduleAgent/clusterLabels";
 import type { LabelCluster } from "@/lib/services/fixtureScheduleAgent/clusterLabels";
-import {
-  normalizeExtraFieldValue,
-  type FixtureScheduleCanonicalField,
-} from "@/schemas/fixtureScheduleColumns";
+import { normalizeExtraFieldValue } from "@/schemas/fixtureScheduleColumns";
 import type { FixtureScheduleLineDraft } from "@/schemas/fixtureSchedule";
 import {
   documentExtractionPlanSchema,

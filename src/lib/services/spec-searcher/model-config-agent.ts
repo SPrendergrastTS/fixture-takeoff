@@ -9,7 +9,7 @@ import { detectOrderingGuidePageNumbers } from "@/lib/services/fixtureManufactur
 import { extractSpecFacts } from "@/lib/services/spec-searcher/spec-extractor";
 import { validateModelAgainstOrderingGuide } from "@/lib/services/spec-searcher/model-validator";
 import { buildResolvedFixture } from "@/lib/services/spec-searcher/resolution-builder";
-import { isOpenAiConfigured } from "@/lib/env";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
 import type {
   FetchedSource,
   OrderingGuide,
@@ -136,51 +136,25 @@ export async function configureOneFixture(
   specFind: SpecFindResult,
   _options: Required<SpecSearchOptions>
 ): Promise<ResolvedFixture> {
-  if (!isSpecFindReadyForModelConfigure(specFind)) {
-    return buildResolvedFixture({
-      fixture,
-      manufacturer: specFind.manufacturer,
-      manufacturerDomain: specFind.manufacturerDomain,
-      source: specFind.fetchedSource ?? null,
-      productPageUrl: specFind.productPageUrl,
-      specSheetUrl: specFind.specSheetUrl,
-      guide: specFind.orderingGuidePreview ?? null,
-      orderingGuidePageNumbers: specFind.orderingGuidePageNumbers,
-      validation: validateModelAgainstOrderingGuide({
-        fixture,
-        guide: specFind.orderingGuidePreview ?? null,
-        sourceText: specFind.fetchedSource?.text ?? "",
-      }),
-      evidence: specFind.evidence,
-      searchAttempts: specFind.searchAttempts,
-      rejectedSources: specFind.rejectedSources,
-      officialSource: specFind.officialSource,
-    });
-  }
+  void _options;
 
-  let source = specFind.fetchedSource ?? null;
-  if (!source && specFind.specSheetUrl) {
-    source = await fetchSearchResultSource(specFind.specSheetUrl);
-  }
+  const source = await loadSpecSheetPdfSource(specFind);
 
   const { guide, orderingGuidePageNumbers } = await enrichOrderingGuideFromSource(
     source,
-    specFind.specSheetUrl,
-    specFind.orderingGuidePreview ?? null,
+    source?.url ?? specFind.savedSpecSheetOriginalUrl ?? specFind.specSheetUrl,
+    source ? (specFind.orderingGuidePreview ?? null) : null,
     specFind.orderingGuidePageNumbers
   );
 
-  const sourceText = source?.pdfText ?? source?.text ?? "";
+  const sourceText = sourceTextFromSpecSheetPdf(source);
   const validation = validateModelAgainstOrderingGuide({
     fixture,
     guide,
     sourceText,
   });
 
-  const evidence =
-    source && source.fetchStatus === "ok"
-      ? extractSpecFacts(source, fixture.modelNumberRaw).evidence
-      : specFind.evidence;
+  const evidence = source ? extractSpecFacts(source, fixture.modelNumberRaw).evidence : [];
 
   return buildResolvedFixture({
     fixture,
@@ -188,7 +162,8 @@ export async function configureOneFixture(
     manufacturerDomain: specFind.manufacturerDomain,
     source,
     productPageUrl: specFind.productPageUrl,
-    specSheetUrl: specFind.specSheetUrl,
+    productImageUrl: specFind.productImageUrl ?? fixture.productImageUrl,
+    specSheetUrl: specFind.savedSpecSheetUrl ?? specFind.specSheetUrl,
     guide,
     orderingGuidePageNumbers,
     validation,
@@ -197,6 +172,50 @@ export async function configureOneFixture(
     rejectedSources: specFind.rejectedSources,
     officialSource: specFind.officialSource,
   });
+}
+
+async function loadSpecSheetPdfSource(specFind: SpecFindResult): Promise<FetchedSource | null> {
+  if (isUsableSpecSheetPdfSource(specFind.fetchedSource)) {
+    return specFind.fetchedSource;
+  }
+
+  const candidates = [
+    specFind.savedSpecSheetOriginalUrl,
+    specFind.specSheetUrl,
+    fetchedPdfSourceUrl(specFind.fetchedSource),
+  ];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const url = candidate?.trim();
+    if (!url || seen.has(url) || !/^https?:\/\//i.test(url)) continue;
+    seen.add(url);
+    try {
+      const fetched = await fetchSearchResultSource(url);
+      if (isUsableSpecSheetPdfSource(fetched)) {
+        return fetched;
+      }
+    } catch (error) {
+      rethrowIfKeyVaultSecretError(error);
+    }
+  }
+
+  return null;
+}
+
+function fetchedPdfSourceUrl(source: FetchedSource | null | undefined): string | undefined {
+  return source?.mimeType === "application/pdf" ? source.url : undefined;
+}
+
+function isUsableSpecSheetPdfSource(source: FetchedSource | null | undefined): source is FetchedSource {
+  if (!source || source.fetchStatus !== "ok" || source.mimeType !== "application/pdf") {
+    return false;
+  }
+  return sourceTextFromSpecSheetPdf(source).trim().length > 0;
+}
+
+function sourceTextFromSpecSheetPdf(source: FetchedSource | null | undefined): string {
+  if (!source || source.mimeType !== "application/pdf") return "";
+  return source.pdfText ?? source.text ?? "";
 }
 
 async function enrichOrderingGuideFromSource(
@@ -219,7 +238,7 @@ async function enrichOrderingGuideFromSource(
       ? pageNumbers
       : detectOrderingGuidePageNumbers(specText);
 
-  if (!guide || !orderingGuideNeedsVisionEnrichment(guide) || !isOpenAiConfigured()) {
+  if (!guide || !orderingGuideNeedsVisionEnrichment(guide)) {
     return { guide, orderingGuidePageNumbers };
   }
 
@@ -234,8 +253,9 @@ async function enrichOrderingGuideFromSource(
       guide,
       specText,
     });
-  } catch {
-    /* keep text-parsed guide */
+  } catch (error) {
+    rethrowIfKeyVaultSecretError(error);
+    throw error;
   }
 
   return { guide, orderingGuidePageNumbers };

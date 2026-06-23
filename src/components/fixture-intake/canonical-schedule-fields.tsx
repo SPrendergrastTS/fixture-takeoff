@@ -129,7 +129,7 @@ export function RawExtractedFieldsCollapsible({
   if (itemCount === 0) return null;
 
   return (
-    <div className="mt-2">
+    <div className="mt-2 text-center">
       <button
         type="button"
         onClick={() => setOpen((current) => !current)}

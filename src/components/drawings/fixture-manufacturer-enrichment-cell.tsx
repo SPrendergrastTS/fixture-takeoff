@@ -684,6 +684,10 @@ export function FixtureManufacturerEnrichmentCell({
     localEnrichment?.status === "verified" &&
       Math.round((localEnrichment.confidence || 0) * 100) >= 100
   );
+  const fixtureDataEntries = React.useMemo(
+    () => fixtureDialogDataEntries(line, localEnrichment),
+    [line, localEnrichment]
+  );
 
   if (!localEnrichment && !hitlEnabled) {
     return <span className="text-xs text-muted-foreground">—</span>;
@@ -722,18 +726,12 @@ export function FixtureManufacturerEnrichmentCell({
       : null;
   const label = enrichmentDialogLabel(localEnrichment, scheduleModel);
   const tooltip = confidencePct ? `${label} (${confidencePct})` : label;
-  const { Icon, buttonClass, iconClass } = localEnrichment
+  const { Icon, buttonClass } = localEnrichment
     ? statusConfig(localEnrichment.status)
     : {
         Icon: CircleHelpIcon,
         buttonClass: "text-muted-foreground hover:bg-muted hover:text-foreground",
-        iconClass: "text-muted-foreground",
       };
-
-  const fixtureDataEntries = React.useMemo(
-    () => fixtureDialogDataEntries(line, localEnrichment),
-    [line, localEnrichment]
-  );
 
   async function onReprocess() {
     if (!extractionRunId || !onLineUpdated) return;

@@ -1,22 +1,19 @@
 # Component layout
 
-Components are grouped by domain. The four ui-primitive families come from shadcn/ui
-(`ui/`); everything else maps to a feature area.
+Components are grouped by domain. Shared primitives live in `ui/`; everything else
+belongs to the feature area that owns the behavior.
 
 ```
 components/
-├── ui/                  # shadcn primitives (button, dialog, input, ...)
-├── assistant/           # chat shell, message body, help strip, panel targets
-├── properties/          # add-property dialog, garage news article, ...
-├── property/            # (in progress) profile, tabs, sections for a single property
-├── supplier/            # (in progress) supplier-* files currently flat at the root
-├── maps/                # (in progress) google-map, spothero-map, additional-locations
-└── *.tsx                # files awaiting their domain folder
+├── drawings/            # drawing upload, extraction review, enrichment review
+├── fixture-intake/      # project intake, bid leveling, fixture tables
+├── pdf-viewer/          # in-app PDF viewing
+├── settings/            # app settings panels
+└── ui/                  # shared shadcn/base primitives
 ```
 
-The flat files at the repository root are scheduled for relocation into the per-domain
-folders above. New files should always go into a domain folder; do not add new files at
-the top level.
+New feature components should go into the owning domain folder. Keep top-level
+component files for app-wide shell/navigation only.
 
 When moving an existing file:
 

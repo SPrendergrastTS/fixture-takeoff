@@ -3,7 +3,12 @@ import {
   parseOrderingGuideColumnsFromSpecText,
 } from "@/lib/services/fixtureManufacturerModelConfiguration.service";
 import { tokenMatchesGuideColumn } from "@/lib/services/fixtureManufacturerOrderCodeGuide.service";
-import type { FetchedSource, OrderingGuide, OrderingGuideSegment } from "@/lib/services/spec-searcher/types";
+import type {
+  FetchedSource,
+  OrderingGuide,
+  OrderingGuideOptionRow,
+  OrderingGuideSegment,
+} from "@/lib/services/spec-searcher/types";
 
 const JUNK_TOKEN_RE =
   /^(?:WE-EF|LIGHTING|USA|LLC|LED|PHONE|HTTPS|HTTP|SUBJECT|GENERATED|CUSTOMERSUPPORT|DRIVE|WARRENDALE|KEystone|ERRORS|DESCRIPTION|SPECIFICATIONS|MATERIAL|ADDITIONAL|LISTINGS|WINDAGE|LIFETIME|OPTIONS|CONFIGURATIONS|NOMINAL|WATT|POWER|DELIVERED|RATED|INPUT|LUMENS|PART|SOURCE|LIGHT|GOBO|PROJECTOR|FLC\d{3}|XXX-XXXX)$/i;
@@ -328,41 +333,45 @@ export function parseWeEfOrderingGuideFromSpecText(specText: string): OrderingGu
 
   const optionsSection = sliceSection(text, /\bOptions\b/i, /\bConfigurations\b/i);
   const configSection = sliceSection(text, /\bConfigurations\b/i, /\bWE-EF LIGHTING\b/i);
-
-  const colorTemps = dedupeValues(
-    collectRegexValues(
-      `${optionsSection}\n${configSection}`,
-      /\b(\d{4}K)\b/gi,
-      (match) => match[1]!.toUpperCase()
-    )
-  );
+  const optionRows = deriveWeEfOptionRowsFromConfigSection(configSection);
 
   const partIds = dedupeValues(
     collectRegexValues(configSection, /\b(\d{3}-\d{4}(?:_us)?)\b/gi, (match) => match[1]!)
   );
 
   const distributions = dedupeValues([
-    ...collectRegexValues(optionsSection, /(\[GP\][^\n]{3,80})/gi, (match) =>
-      match[1]!.replace(/\s+/g, " ").trim()
+    ...optionRows
+      .map((row) => row["Light Distribution"])
+      .filter((value): value is string => Boolean(value)),
+    ...collectRegexValues(optionsSection, /\[([A-Z0-9]+)\]/gi, (match) =>
+      match[1]!.toUpperCase()
     ),
-    ...collectRegexValues(optionsSection, /\b(Gobo-Projector)\b/gi, (match) => match[1]!),
   ]);
+  const ratedLumens = dedupeValues(optionRows.map((row) => row.Lumens));
 
-  const dimmingValues = dedupeValues(
-    collectRegexValues(text, /\b(0-10V|1-10V|DALI|DMX|Triac|Forward phase)\b/gi, (match) =>
-      match[1]!.replace(/\s+/g, "")
-    )
-  );
-
-  const driverValues = dedupeValues(
-    collectRegexValues(text, /\b(ECG|EC|ADC|DMO\d*)\b/gi, (match) => match[1]!.toUpperCase())
-  );
-
+  if (distributions.length > 0) {
+    segments.push({
+      name: "Light Distribution",
+      position: position++,
+      allowedValues: distributions,
+      required: true,
+      evidence: "WE-EF configurations table",
+    });
+  }
   if (partIds.length > 0) {
     segments.push({
       name: "Catalog Number",
       position: position++,
       allowedValues: partIds,
+      required: true,
+      evidence: "WE-EF configurations table",
+    });
+  }
+  if (ratedLumens.length > 0) {
+    segments.push({
+      name: "Lumens",
+      position: position++,
+      allowedValues: ratedLumens,
       required: true,
       evidence: "WE-EF configurations table",
     });
@@ -376,42 +385,6 @@ export function parseWeEfOrderingGuideFromSpecText(specText: string): OrderingGu
       evidence: "WE-EF finish / color options",
     });
   }
-  if (colorTemps.length > 0) {
-    segments.push({
-      name: "Color Temperature",
-      position: position++,
-      allowedValues: colorTemps,
-      required: true,
-      evidence: "WE-EF options / configurations table",
-    });
-  }
-  if (distributions.length > 0) {
-    segments.push({
-      name: "Light Distribution",
-      position: position++,
-      allowedValues: distributions,
-      required: false,
-      evidence: "WE-EF options table",
-    });
-  }
-  if (driverValues.length > 0) {
-    segments.push({
-      name: "Driver",
-      position: position++,
-      allowedValues: driverValues,
-      required: false,
-      evidence: "WE-EF electrical description",
-    });
-  }
-  if (dimmingValues.length > 0) {
-    segments.push({
-      name: "Dimming",
-      position: position++,
-      allowedValues: dimmingValues,
-      required: false,
-      evidence: "WE-EF electrical description",
-    });
-  }
 
   if (segments.length < 2) return null;
 
@@ -420,7 +393,55 @@ export function parseWeEfOrderingGuideFromSpecText(specText: string): OrderingGu
     baseModel: familyMatch?.[1]?.toUpperCase(),
     structureDescription: segments.map((segment) => segment.name).join(" - "),
     segments,
+    optionRows,
   };
+}
+
+function deriveWeEfOptionRowsFromConfigSection(configSection: string): OrderingGuideOptionRow[] {
+  if (!configSection.trim()) return [];
+
+  const rows: OrderingGuideOptionRow[] = [];
+  let currentDistribution: string | null = null;
+  for (const rawLine of configSection.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const distribution = line.match(/^\[GP\]\s+.+$/i)?.[0];
+    if (distribution) {
+      currentDistribution = distribution.replace(/\s+/g, " ").trim();
+      continue;
+    }
+
+    const row = line.match(
+      /\b(?<part>\d{3}-\d{4}(?:_us)?)\b\s+(?<source>LED-[^\s]+)(?:\s+(?<ratedLumens>\d+(?:[.,]\d+)?\s*lm))?(?:\s+(?<ratedInput>\d+(?:[.,]\d+)?\s*W))?(?:\s+(?<cri>\d{2,3}))?/i
+    );
+    const part = row?.groups?.part;
+    const source = row?.groups?.source;
+    const ratedLumens = row?.groups?.ratedLumens?.replace(/\s+/g, " ");
+    const ratedInput = row?.groups?.ratedInput?.replace(/\s+/g, " ");
+    const cri = row?.groups?.cri;
+    if (!part || !source) continue;
+
+    const colorTemp = source.match(/\b(\d{4}K)\b/i)?.[1]?.toUpperCase();
+    const wattage = source.match(/\b(\d+W)\b/i)?.[1]?.toUpperCase();
+    rows.push({
+      "Catalog Number": part,
+      "Light Source": source,
+      ...(currentDistribution ? { "Light Distribution": distributionCode(currentDistribution) } : {}),
+      ...(ratedLumens ? { "Rated Lumens": ratedLumens } : {}),
+      ...(ratedLumens ? { Lumens: ratedLumens } : {}),
+      ...(ratedInput ? { "Rated Input": ratedInput } : {}),
+      ...(cri ? { CRI: cri } : {}),
+      ...(colorTemp ? { "Color Temperature": colorTemp } : {}),
+      ...(wattage ? { Wattage: wattage } : {}),
+    });
+  }
+
+  return rows;
+}
+
+function distributionCode(value: string): string {
+  return value.match(/^\[([A-Z0-9]+)\]/i)?.[1]?.toUpperCase() ?? value.trim();
 }
 
 function extractAllowedValuesForColumn(

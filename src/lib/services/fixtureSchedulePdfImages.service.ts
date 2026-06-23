@@ -65,15 +65,114 @@ function looksLikeScheduleTextBlock(
   return inkRatio >= 0.06 && inkRatio <= 0.38 && chromaRatio < 0.07;
 }
 
+function looksLikePhotometricPlot(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number
+): boolean {
+  if (w < 80 || h < 80) return false;
+
+  const step = Math.max(4, Math.floor((w * h) / 5000));
+  let light = 0;
+  let redStroke = 0;
+  let blueStroke = 0;
+  let grayGrid = 0;
+  let samples = 0;
+
+  for (let i = 0; i < data.length; i += step * 4) {
+    const r = data[i]!;
+    const g = data[i + 1]!;
+    const b = data[i + 2]!;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    if (min > 220) light++;
+    if (r > 150 && r - g > 55 && r - b > 45) redStroke++;
+    if (b > 145 && b - r > 45 && b - g > 20) blueStroke++;
+    if (max > 145 && max < 230 && max - min < 26) grayGrid++;
+    samples++;
+  }
+
+  if (samples === 0) return false;
+  const lightRatio = light / samples;
+  const redRatio = redStroke / samples;
+  const blueRatio = blueStroke / samples;
+  const grayRatio = grayGrid / samples;
+
+  return (
+    lightRatio > 0.66 &&
+    redRatio > 0.0015 &&
+    blueRatio > 0.0015 &&
+    grayRatio > 0.04
+  );
+}
+
 /** True when a saved PNG is suitable for the product-image gallery (photo, not text/symbol). */
 async function isScheduleProductGalleryImage(buf: Buffer): Promise<boolean> {
   const decoded = await rgbaFromPngBuffer(buf);
   if (!decoded) return false;
   const { data, w, h } = decoded;
   if (looksLikeScheduleTextBlock(data, w, h)) return false;
+  if (looksLikePhotometricPlot(data, w, h)) return false;
+  if (looksLikeApplicationScenePhoto(data, w, h)) return false;
   if (looksLikeFixturePhoto(data, w, h)) return true;
   if (looksLikeEmbeddedScheduleImage(data, w, h)) return true;
   return false;
+}
+
+/** Product-image search should only use real fixture photos/renders, never charts or line details. */
+export async function isLikelyFixtureProductReferenceImage(buf: Buffer): Promise<boolean> {
+  const decoded = await rgbaFromPngBuffer(buf);
+  if (!decoded) return false;
+  const { data, w, h } = decoded;
+  if (looksLikeScheduleTextBlock(data, w, h)) return false;
+  if (looksLikePhotometricPlot(data, w, h)) return false;
+  if (looksLikeApplicationScenePhoto(data, w, h)) return false;
+  return looksLikeFixturePhoto(data, w, h);
+}
+
+/** Extract one fixture product image from a spec sheet PDF, rejecting charts and text blocks. */
+export async function extractFirstFixtureProductImageBufferFromPdfBytes(
+  pdfBytes: Uint8Array,
+  options: { maxPages?: number } = {}
+): Promise<Buffer | null> {
+  ensurePdfJsWorkerSrc();
+  const doc = await getDocument({
+    data: pdfBytes.slice(),
+    useSystemFonts: true,
+    disableFontFace: true,
+  }).promise;
+
+  try {
+    const pageTotal = Math.max(1, (doc as { numPages?: number }).numPages ?? 1);
+    const maxPages = Math.min(Math.max(1, options.maxPages ?? 4), pageTotal);
+    const scored: DecodedPlacement[] = [];
+    const fingerprints = new Set<string>();
+
+    for (let pageNumber = 1; pageNumber <= maxPages; pageNumber += 1) {
+      const page = await doc.getPage(pageNumber);
+      try {
+        const placements = await collectPlacedImages(page);
+        for (const placement of placements) {
+          const decoded = await decodeGenericProductPlacementImage(page, placement);
+          if (!decoded) continue;
+          const fp = bufferFingerprint(decoded.png);
+          if (fingerprints.has(fp)) continue;
+          fingerprints.add(fp);
+          scored.push(decoded);
+        }
+      } finally {
+        page.cleanup();
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    for (const item of scored) {
+      if (await isScheduleProductGalleryImage(item.png)) return item.png;
+    }
+    return null;
+  } finally {
+    await doc.destroy();
+  }
 }
 
 function ensurePdfJsWorkerSrc(): void {
@@ -366,6 +465,7 @@ function scoreDecodedProductImage(
   if (inkRatio < 0.04) score -= 40;
   if (inkRatio >= 0.08 && inkRatio <= 0.55) score += 25;
   if (inkRatio >= 0.12 && inkRatio <= 0.22 && w * h < 18_000) score -= 40;
+  if (looksLikeApplicationScenePhoto(rgba, w, h)) score -= 260;
 
   return score;
 }
@@ -474,6 +574,29 @@ function looksLikeFixturePhoto(data: Uint8ClampedArray, w: number, h: number): b
   if (chroma / samples < 0.06) return false;
   if (light / samples > 0.9) return false;
   return true;
+}
+
+function looksLikeApplicationScenePhoto(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number
+): boolean {
+  const area = w * h;
+  if (area < 300_000 || w < 640 || h < 360) return false;
+  const ratio = w / h;
+  if (ratio < 0.9 || ratio > 2.4) return false;
+
+  const step = Math.max(4, Math.floor(area / 3000));
+  let light = 0;
+  let samples = 0;
+  for (let i = 0; i < data.length; i += step * 4) {
+    const min = Math.min(data[i]!, data[i + 1]!, data[i + 2]!);
+    if (min > 215) light++;
+    samples++;
+  }
+  if (samples === 0) return false;
+
+  return light / samples < 0.32;
 }
 
 /** Line-art fixture symbols from a page render (not photo JPEGs). */
@@ -627,31 +750,78 @@ async function decodePlacementImage(
   return decoded;
 }
 
+async function decodeGenericProductPlacementImage(
+  page: PdfPage,
+  placement: PlacedImage
+): Promise<DecodedPlacement | null> {
+  let pageCache = decodeCache.get(page);
+  if (!pageCache) {
+    pageCache = new Map();
+    decodeCache.set(page, pageCache);
+  }
+  const cacheKey = `${placement.name}:generic-product`;
+  if (pageCache.has(cacheKey)) {
+    return pageCache.get(cacheKey) ?? null;
+  }
+
+  let decoded: DecodedPlacement | null = null;
+  try {
+    const img = await new Promise<{
+      width: number;
+      height: number;
+      kind: number;
+      data: Uint8Array | Uint8ClampedArray;
+    } | null>((resolve, reject) => {
+      const onResolve = (value: unknown) => {
+        resolve(
+          value as {
+            width: number;
+            height: number;
+            kind: number;
+            data: Uint8Array | Uint8ClampedArray;
+          } | null
+        );
+      };
+      (page.objs.get as (
+        name: string,
+        onResolve: (value: unknown) => void,
+        onReject: (reason: unknown) => void
+      ) => void)(placement.name, onResolve, reject);
+    });
+    if (img && img.width >= 32 && img.height >= 32) {
+      const rgba = await rgbaFromPdfImage(img);
+      if (
+        rgba &&
+        !looksLikeScheduleTextBlock(rgba, img.width, img.height) &&
+        !looksLikePhotometricPlot(rgba, img.width, img.height) &&
+        (looksLikeFixturePhoto(rgba, img.width, img.height) ||
+          looksLikeEmbeddedScheduleImage(rgba, img.width, img.height))
+      ) {
+        const canvas = await createCanvas(img.width, img.height);
+        const ctx = canvas.getContext("2d")!;
+        const imageData = ctx.createImageData(img.width, img.height);
+        imageData.data.set(rgba);
+        ctx.putImageData(imageData, 0, 0);
+        const png = canvas.toBuffer("image/png");
+        const score = scoreDecodedProductImage(rgba, img.width, img.height, png.length);
+        if (score >= 12) {
+          decoded = { png, score };
+        }
+      }
+    }
+  } catch {
+    decoded = null;
+  }
+
+  pageCache.set(cacheKey, decoded);
+  return decoded;
+}
+
 function bufferFingerprint(buf: Buffer): string {
   const step = Math.max(1, Math.floor(buf.length / 96));
   let acc = 0;
   for (let i = 0; i < buf.length; i += step) acc = (acc + buf[i]!) % 65_536;
   return `${buf.length}:${acc}`;
-}
-
-async function cropPdfRect(
-  ctx: Canvas2dContext,
-  viewport: ReturnType<PdfPage["getViewport"]>,
-  rect: PdfRect
-): Promise<Buffer | null> {
-  const { sx: rawSx, sy: rawSy, w: rawW, h: rawH } = pdfRectToViewport(viewport, rect);
-  const sx = Math.max(0, Math.round(rawSx));
-  const sy = Math.max(0, Math.round(rawSy));
-  const maxW = viewport.width - sx;
-  const maxH = viewport.height - sy;
-  if (maxW < 28 || maxH < 28) return null;
-  const w = Math.min(Math.round(rawW), maxW);
-  const h = Math.min(Math.round(rawH), maxH);
-  const imageData = ctx.getImageData(sx, sy, w, h);
-  if (!looksLikeScheduleSymbolCrop(imageData.data, w, h)) return null;
-  const out = await createCanvas(w, h);
-  out.getContext("2d")!.putImageData(imageData as unknown as ImageData, 0, 0);
-  return out.toBuffer("image/png");
 }
 
 function placementsForTagColumn(

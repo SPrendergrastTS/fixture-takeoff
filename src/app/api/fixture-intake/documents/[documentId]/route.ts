@@ -1,11 +1,22 @@
 import { NextResponse } from "next/server";
 
-import { fetchFixtureIntake, isRemoteFixtureIntakeConfigured, proxyJson } from "@/lib/fixture-intake/proxy";
-import {
-  deleteLocalIntakeDocument,
-  LocalIntakeError,
-  renameLocalIntakeDocument,
-} from "@/lib/services/fixture-intake-local/intake-api.service";
+import { getLocalIntakeDocumentResultFast } from "@/lib/services/fixture-intake-local/intake-read.service";
+
+export async function GET(
+  _req: Request,
+  context: { params: Promise<{ documentId: string }> }
+) {
+  const { documentId } = await context.params;
+
+  try {
+    return Response.json(await getLocalIntakeDocumentResultFast(documentId));
+  } catch (error) {
+    const status = statusFromError(error);
+    if (status) return NextResponse.json({ error: errorMessage(error) }, { status });
+    const message = error instanceof Error ? error.message : "Could not load project.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
 
 export async function PATCH(
   req: Request,
@@ -13,27 +24,19 @@ export async function PATCH(
 ) {
   const { documentId } = await context.params;
 
-  if (!isRemoteFixtureIntakeConfigured()) {
-    try {
-      const body = (await req.json()) as { projectName?: string };
-      const document = await renameLocalIntakeDocument(documentId, body.projectName ?? "");
-      return Response.json({ document });
-    } catch (error) {
-      if (error instanceof LocalIntakeError) {
-        return NextResponse.json({ error: error.message }, { status: error.status });
-      }
-      const message = error instanceof Error ? error.message : "Rename failed.";
-      return NextResponse.json({ error: message }, { status: 500 });
-    }
+  try {
+    const { renameLocalIntakeDocument } = await import(
+      "@/lib/services/fixture-intake-local/intake-api.service"
+    );
+    const body = (await req.json()) as { projectName?: string };
+    const document = await renameLocalIntakeDocument(documentId, body.projectName ?? "");
+    return Response.json({ document });
+  } catch (error) {
+    const status = statusFromError(error);
+    if (status) return NextResponse.json({ error: errorMessage(error) }, { status });
+    const message = error instanceof Error ? error.message : "Rename failed.";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
-
-  return proxyJson(
-    await fetchFixtureIntake(`/documents/${encodeURIComponent(documentId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(await req.json()),
-    })
-  );
 }
 
 export async function DELETE(
@@ -42,22 +45,28 @@ export async function DELETE(
 ) {
   const { documentId } = await context.params;
 
-  if (!isRemoteFixtureIntakeConfigured()) {
-    try {
-      await deleteLocalIntakeDocument(documentId);
-      return new NextResponse(null, { status: 204 });
-    } catch (error) {
-      if (error instanceof LocalIntakeError) {
-        return NextResponse.json({ error: error.message }, { status: error.status });
-      }
-      const message = error instanceof Error ? error.message : "Delete failed.";
-      return NextResponse.json({ error: message }, { status: 500 });
-    }
+  try {
+    const { deleteLocalIntakeDocument } = await import(
+      "@/lib/services/fixture-intake-local/intake-api.service"
+    );
+    await deleteLocalIntakeDocument(documentId);
+    return new NextResponse(null, { status: 204 });
+  } catch (error) {
+    const status = statusFromError(error);
+    if (status) return NextResponse.json({ error: errorMessage(error) }, { status });
+    const message = error instanceof Error ? error.message : "Delete failed.";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
+}
 
-  return proxyJson(
-    await fetchFixtureIntake(`/documents/${encodeURIComponent(documentId)}`, {
-      method: "DELETE",
-    })
-  );
+function statusFromError(error: unknown): number | null {
+  if (typeof error === "object" && error && "status" in error) {
+    const status = Number((error as { status: unknown }).status);
+    if (Number.isInteger(status) && status >= 400 && status < 600) return status;
+  }
+  return null;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Request failed.";
 }

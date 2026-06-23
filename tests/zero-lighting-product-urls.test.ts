@@ -4,6 +4,7 @@ import { guessProductPageUrls, collectPriorityDirectSpecUrls } from "@/lib/servi
 import {
   lineaLightDirectSpecUrlGuesses,
   lineaLightProductPageUrlGuesses,
+  weEfProductPageUrlGuesses,
   zeroLightingDirectSpecUrlGuesses,
   zeroLightingProductPageUrlGuesses,
 } from "@/lib/services/spec-searcher/fixture-intake-context";
@@ -22,6 +23,12 @@ describe("Zero Lighting product URLs", () => {
     expect(zeroLightingDirectSpecUrlGuesses("Camouflage")).toContain(
       "https://www.zerolighting.com/s/Camouflage-pendel.pdf"
     );
+  });
+
+  it("keeps City Globe product page guesses inside the fast Zero search window", () => {
+    const urls = zeroLightingProductPageUrlGuesses("City Globe Wall");
+    expect(urls.slice(0, 3)).toContain("https://www.zerolighting.com/city-globe-utomva");
+    expect(urls).toContain("https://www.zerolighting.com/city-globe-wall-utomva");
   });
 
   it("includes Zero guesses in priority direct resolver", () => {
@@ -86,6 +93,17 @@ describe("Linea Light direct spec URLs", () => {
   it("guesses group_tu-v/tu-v path for single-token families", () => {
     expect(lineaLightProductPageUrlGuesses("Tu-V", "8843")[0]).toBe(
       "https://www.linealight.com/en/group_tu-v/tu-v/8843"
+    );
+  });
+});
+
+describe("WE-EF product URLs", () => {
+  it("guesses current projector pages for standard and GP product families", () => {
+    expect(weEfProductPageUrlGuesses("FLC210 LED")[0]).toBe(
+      "https://we-ef.com/us/products/projectors/flc210-led-2020"
+    );
+    expect(weEfProductPageUrlGuesses("FLC230 LED (GP)")[0]).toBe(
+      "https://we-ef.com/us/products/projectors/flc230-led-%5Bgp%5D"
     );
   });
 });

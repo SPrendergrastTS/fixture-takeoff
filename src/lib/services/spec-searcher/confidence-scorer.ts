@@ -6,6 +6,7 @@ import type {
   SpecSearchInput,
 } from "@/lib/services/spec-searcher/types";
 import type { ModelValidationResult } from "@/lib/services/spec-searcher/model-validator";
+import { isLikelySpecDocumentUrl } from "@/lib/services/fixtureManufacturerWeb.service";
 
 export type ConfidenceBreakdown = {
   score: number;
@@ -21,9 +22,17 @@ export function scoreResolutionConfidence(input: {
   validation?: ModelValidationResult;
   evidence: SpecEvidence[];
   officialSource: boolean;
+  specSheetUrl?: string | null;
+  urlOnlySpecAccepted?: boolean;
 }): ConfidenceBreakdown {
   let score = 0;
   const factors: string[] = [];
+  const specSheetUrl = input.specSheetUrl?.trim();
+  const acceptedUrlOnlySpec =
+    input.officialSource &&
+    input.urlOnlySpecAccepted === true &&
+    specSheetUrl !== undefined &&
+    isLikelySpecDocumentUrl(specSheetUrl);
 
   if (input.officialSource) {
     score += 0.2;
@@ -32,6 +41,9 @@ export function scoreResolutionConfidence(input: {
   if (input.source?.sourceType === "manufacturer_pdf") {
     score += 0.2;
     factors.push("Official PDF spec sheet (+0.20)");
+  } else if (acceptedUrlOnlySpec) {
+    score += 0.4;
+    factors.push("Official PDF URL matched schedule identity (+0.40)");
   }
   if (input.source?.sourceType === "manufacturer_product_page") {
     score += 0.12;
@@ -66,7 +78,7 @@ export function scoreResolutionConfidence(input: {
     factors.push("Distributor-only evidence (-0.15)");
   }
 
-  if (!input.source || input.source.fetchStatus !== "ok") {
+  if ((!input.source || input.source.fetchStatus !== "ok") && !acceptedUrlOnlySpec) {
     score -= 0.2;
     factors.push("No usable fetched source (-0.20)");
   }

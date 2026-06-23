@@ -119,7 +119,7 @@ export async function runDiscoverPhase(
   let schedulePageNumbers = [...scheduleSet].sort((a, b) => a - b);
 
   let confidence: "high" | "medium" | "low" = "medium";
-  let rationaleParts: string[] = [];
+  const rationaleParts: string[] = [];
   if (tocSchedule.length > 0 && heuristicSchedulePages.some((p) => tocSchedule.includes(p))) {
     confidence = "high";
     rationaleParts.push(

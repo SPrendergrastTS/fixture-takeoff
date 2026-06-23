@@ -84,6 +84,8 @@ const EXTRA_OFFICIAL_DOMAINS: Record<string, string[]> = {
   lightprojects: ["lightprojects.co.uk"],
   "linea light": ["static.linealight.com"],
   "linea light group": ["static.linealight.com"],
+  lumenpulse: ["storage.googleapis.com"],
+  "lumen pulse": ["storage.googleapis.com"],
 };
 
 export function allowedDomainsForBrand(manufacturer: string, primaryDomain: string): string[] {
@@ -556,7 +558,8 @@ export function isManufacturerConfiguratorUrl(url: string | null | undefined): b
     return (
       /\/configure(?:\/|$)/.test(path) ||
       /\/configurator(?:\/|$)/.test(path) ||
-      path.includes("/configure/")
+      path.includes("/configure/") ||
+      /\/lighting-source\/[^/]+\/category\/\d+(?:\/|$)/.test(path)
     );
   } catch {
     return false;
@@ -754,7 +757,6 @@ export function matchScheduleConfigTokensOnDocument(
     if (tokenMatchesHaystack(token, hay)) matchedCount++;
   }
 
-  const ratio = matchedCount / tokens.length;
   const significant = tokens.filter((t) => t.replace(/[^A-Za-z0-9]/g, "").length >= 3);
   const significantMatched = significant.filter((t) => tokenMatchesHaystack(t, hay)).length;
 
@@ -1448,7 +1450,20 @@ const KNOWN_MANUFACTURER_DOMAINS: Record<string, string> = {
   "lithonia lighting": "lithonia.com",
   acuity: "acuitybrands.com",
   "acuity brands": "acuitybrands.com",
+  acolyte: "genledbrands.com",
+  "acolyte led": "genledbrands.com",
+  amerlux: "amerlux.com",
+  eureka: "eurekalighting.com",
+  "eureka lighting": "eurekalighting.com",
   finelite: "finelite.com",
+  genled: "genledbrands.com",
+  "genled brands": "genledbrands.com",
+  kuzco: "kuzcolighting.com",
+  "kuzco lighting": "kuzcolighting.com",
+  muuto: "muuto.com",
+  "muuto lighting": "muuto.com",
+  "visa lighting": "visalighting.com",
+  visa: "visalighting.com",
   "we-ef": "we-ef.com",
   "we ef": "we-ef.com",
   "led linear": "led-linear.com",
@@ -1456,17 +1471,22 @@ const KNOWN_MANUFACTURER_DOMAINS: Record<string, string> = {
   "linea light group": "linealight.com",
   "zero lighting": "zerolighting.com",
   "zero lighting via inform": "zerolighting.com",
-  "light projects": "designlightprojects.co.uk",
-  lightprojects: "designlightprojects.co.uk",
+  "light projects": "lightprojects.co.uk",
+  lightprojects: "lightprojects.co.uk",
   focal: "focalpoint.com",
   "focal point": "focalpoint.com",
   lumenpulse: "lumenpulse.com",
   "lumen pulse": "lumenpulse.com",
+  "traxon e cue": "traxon-ecue.com",
+  "traxon ecue": "traxon-ecue.com",
+  xal: "xal.com",
   fluxwerx: "fluxwerx.com",
   "fluxwerx lighting": "fluxwerx.com",
   "santa cole": "santacole.com",
   "santa and cole": "santacole.com",
   "santa & cole": "santacole.com",
+  xtralight: "xtralight.com",
+  "xtra light": "xtralight.com",
 };
 
 export function lookupKnownManufacturerDomain(manufacturer: string): string | null {
@@ -1625,7 +1645,7 @@ const LED_LINEAR_DATASHEET_EMBED =
  * capture flow without surfacing in the UI.
  */
 const SPEC_DOC_PATH_HINT =
-  /\/(?:datasheet|data-sheet|spec[-_]?sheet|cut[-_]?sheet|tech[-_]?sheet|technical(?:[-_]?sheet)?|product[-_]?sheet|submittal|attachment(?:s)?\/(?:datasheet|spec|cut[-_]?sheet|tech|product|literature)|downloads?\/(?:datasheet|spec|cut[-_]?sheet|tech|product|literature)|literature|brochure|product-data)\b/i;
+  /\/(?:datasheet|data-sheet|spec[-_]?sheet|cut[-_]?sheet|tech[-_]?sheet|technical(?:[-_]?sheet)?|product[-_]?sheet|submittal|variant\/report|attachment(?:s)?\/(?:datasheet|spec|cut[-_]?sheet|tech|product|literature)|downloads?\/(?:datasheet|spec|cut[-_]?sheet|tech|product|literature)|literature|brochure|product-data)\b/i;
 
 const NON_SPEC_PDF_HINT =
   /install(?:ation)?[\s_-]?instruction|instruction[\s_-]?sheet|spectral(?:[\s_-]?data)?(?:[\s_-]?sheet|[\s_-]?report)?|spectraldatasheet|doc_type=spectral|lm[\s-]?79(?:[\s-]?08)?|ies[\s_-]?file|photometric(?:[\s_-]?report)?|test[\s_-]?report|technical_bulletin|accessories(?:[\s_-]?spec)?|247-2000|cowl|mount[\s_-]?tube|eyelid[\s_-]?cowl/i;
@@ -1675,22 +1695,32 @@ export function normalizeWeEfSpecSheetPdfUrl(url: string): string | null {
     if (!match) return safe;
 
     const [, version, slug, tail] = match;
+    const pdfSlug = encodeWeEfPathToken(slug);
     if (!/\.pdf$/i.test(tail)) {
       const locale = /^en$/i.test(tail) ? "en-US" : tail;
-      parsed.pathname = `/v${version}/public/luminaires/${slug}/pdf/${slug}.pdf`;
+      parsed.pathname = `/v${version}/public/luminaires/${pdfSlug}/pdf/${pdfSlug}.pdf`;
       parsed.search = `?locale=${encodeURIComponent(locale)}`;
       return parsed.href;
     }
 
+    parsed.pathname = `/v${version}/public/luminaires/${pdfSlug}/pdf/${encodeWeEfPathToken(tail)}`;
     if (!parsed.searchParams.get("locale")) {
       parsed.searchParams.set("locale", "en-US");
       return parsed.href;
     }
 
-    return safe;
+    return parsed.href;
   } catch {
     return safe;
   }
+}
+
+function encodeWeEfPathToken(token: string): string {
+  return token
+    .replace(/%5b/gi, "[")
+    .replace(/%5d/gi, "]")
+    .replace(/\[/g, "%5B")
+    .replace(/\]/g, "%5D");
 }
 
 export function isLikelySpecDocumentUrl(url: string): boolean {
@@ -1855,6 +1885,7 @@ export function discoverSpecSheetPdfUrlFromHtml(
   // 3. Embedded URL patterns (literal URLs in JSON / scripts).
   const embeddedPatterns = [
     /https?:\/\/[^\s"'<>\\]+\.pdf(?:\?[^\s"'<>\\]*)?/gi,
+    /https?:\\\/\\\/[^&"'<>\s]+\.pdf(?:\?[^&"'<>\s]*)?/gi,
     /https?:\/\/(?:www\.)?acuitybrands\.com\/api\/products\/getasset\/[^\s"'<>\\]+\.pdf(?:\?[^\s"'<>\\]*)?/gi,
     /https?:\/\/api\.we-ef\.com\/[^\s"'<>\\]+/gi,
     /\/v\d+\/public\/luminaires\/[^\s"'<>\\]+\/pdf\/[^\s"'<>\\]+/gi,
@@ -1864,7 +1895,7 @@ export function discoverSpecSheetPdfUrlFromHtml(
   for (const pattern of embeddedPatterns) {
     pattern.lastIndex = 0;
     while ((match = pattern.exec(html)) !== null) {
-      const raw = (match[1] ?? match[0])?.trim();
+      const raw = (match[1] ?? match[0])?.trim().replace(/\\\//g, "/");
       if (raw) pushSpecCandidate(candidates, raw, pageUrl, allowedDomains, 0);
     }
   }

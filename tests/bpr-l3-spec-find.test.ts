@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { findOneFixture } from "@/lib/services/spec-searcher/spec-finder-agent";
-import { collectPriorityDirectSpecUrls, processSearchCandidate } from "@/lib/services/spec-searcher/evidence-drilldown";
+import { collectPriorityDirectSpecUrls } from "@/lib/services/spec-searcher/evidence-drilldown";
 import { lineaLightProductPageUrlGuesses } from "@/lib/services/spec-searcher/fixture-intake-context";
 import { specSheetMatchesScheduleFixture } from "@/lib/services/spec-searcher/spec-sheet-identity";
 import { StubWebSearchProvider } from "@/lib/services/spec-searcher/web-search-provider";

@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { MoreHorizontalIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -24,7 +24,16 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SidebarMenuAction, useSidebar } from "@/components/ui/sidebar";
-import { notifyIntakeDocumentsChanged } from "@/lib/fixture-intake/events";
+import {
+  notifyIntakeDocumentRenamed,
+  notifyIntakeDocumentsChanged,
+} from "@/lib/fixture-intake/events";
+import { patchCachedIntakeDocument } from "@/lib/fixture-intake/document-history-client";
+import {
+  navigateWorkbench,
+  useWorkbenchSearchParams,
+} from "@/lib/fixture-intake/workbench-navigation";
+import type { IntakeDocument } from "@/lib/fixture-intake/types";
 
 export function IntakeDocumentActionsMenu({
   documentId,
@@ -40,22 +49,14 @@ export function IntakeDocumentActionsMenu({
   className?: string;
 }) {
   const { isMobile } = useSidebar();
-  const router = useRouter();
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
+  const nextSearchParams = useSearchParams();
+  const searchParams = useWorkbenchSearchParams(nextSearchParams.toString());
   const selectedDocumentId = searchParams.get("documentId");
   const [renameOpen, setRenameOpen] = React.useState(false);
   const [deleteOpen, setDeleteOpen] = React.useState(false);
   const [nextProjectName, setNextProjectName] = React.useState(projectName ?? "");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-
-  React.useEffect(() => {
-    if (renameOpen) {
-      setNextProjectName(projectName ?? "");
-      setError(null);
-    }
-  }, [renameOpen, projectName]);
 
   async function handleRename() {
     const trimmed = nextProjectName.trim();
@@ -76,8 +77,10 @@ export function IntakeDocumentActionsMenu({
         const payload = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(payload?.error ?? "Rename failed.");
       }
+      const document = parseRenameResponse(await response.json());
+      patchCachedIntakeDocument(document);
+      notifyIntakeDocumentRenamed(document);
       setRenameOpen(false);
-      notifyIntakeDocumentsChanged();
     } catch (renameError) {
       setError(renameError instanceof Error ? renameError.message : "Rename failed.");
     } finally {
@@ -99,10 +102,7 @@ export function IntakeDocumentActionsMenu({
       setDeleteOpen(false);
       notifyIntakeDocumentsChanged();
       if (selectedDocumentId === documentId) {
-        const params = new URLSearchParams(searchParams.toString());
-        params.delete("documentId");
-        const next = params.toString();
-        router.replace(next ? `${pathname}?${next}` : pathname);
+        navigateWorkbench({ documentId: null, view: null, mode: "replace" });
       }
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : "Delete failed.");
@@ -142,6 +142,8 @@ export function IntakeDocumentActionsMenu({
               event.preventDefault();
               event.stopPropagation();
               setDeleteOpen(false);
+              setNextProjectName(projectName ?? "");
+              setError(null);
               setRenameOpen(true);
             }}
           >
@@ -191,7 +193,7 @@ export function IntakeDocumentActionsMenu({
               Cancel
             </Button>
             <Button disabled={busy} onClick={() => void handleRename()}>
-              Save
+              {busy ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -220,5 +222,27 @@ export function IntakeDocumentActionsMenu({
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+function parseRenameResponse(payload: unknown): IntakeDocument {
+  if (isIntakeDocument(payload)) return payload;
+  if (
+    payload &&
+    typeof payload === "object" &&
+    "document" in payload &&
+    isIntakeDocument((payload as { document?: unknown }).document)
+  ) {
+    return (payload as { document: IntakeDocument }).document;
+  }
+  throw new Error("Rename response did not include the project.");
+}
+
+function isIntakeDocument(value: unknown): value is IntakeDocument {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      typeof (value as { id?: unknown }).id === "string" &&
+      typeof (value as { filename?: unknown }).filename === "string"
   );
 }

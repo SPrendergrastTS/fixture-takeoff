@@ -10,19 +10,19 @@ describe("openai web search provider", () => {
   it("maps citation URLs to ranked search results on allowed OEM domains", () => {
     const results = mapCitationUrlsToSearchResults({
       urls: [
-        "https://designlightprojects.co.uk/downloads/specs/453100010927.pdf",
-        "https://designlightprojects.co.uk/product-ranges/light-projects/light-projects-mini-spot/",
+        "https://lightprojects.co.uk/wp-content/uploads/2025/06/453100000-LEDStar-Mini-Standard-Spotlight-Specsheet-12.2.26.pdf",
+        "https://lightprojects.co.uk/product-ranges/light-projects/light-projects-interior_exterior/ledstar_ultimate/ledstar_ultimate_mini/ledstar-ultimate-mini-spotlight/",
         "https://www.graybar.com/product/example",
       ],
       snippet: "Light Projects LEDSTAR mini spotlight",
       manufacturer: "Light Projects",
-      manufacturerDomain: "designlightprojects.co.uk",
+      manufacturerDomain: "lightprojects.co.uk",
     });
 
     expect(results).toHaveLength(2);
     expect(results[0]?.sourceTypeGuess).toBe("manufacturer_pdf");
-    expect(results.some((result) => result.url.includes("mini-spot"))).toBe(true);
-    expect(results.every((result) => result.domain.includes("designlightprojects"))).toBe(true);
+    expect(results.some((result) => result.url.includes("ledstar-ultimate-mini"))).toBe(true);
+    expect(results.every((result) => result.domain.includes("lightprojects"))).toBe(true);
   });
 
   it("filters reseller hosts even when no domain hint is provided", () => {
@@ -52,10 +52,10 @@ describe("openai web search provider", () => {
       manufacturer: "Light Projects",
       model: "4531 0 00 1 0 - 927 70",
       description: "LEDSTAR Mini spotlight",
-      manufacturerDomain: "designlightprojects.co.uk",
-      baseQueries: ['site:designlightprojects.co.uk "4531"'],
+      manufacturerDomain: "lightprojects.co.uk",
+      baseQueries: ['site:lightprojects.co.uk "4531"'],
     });
-    expect(queries.some((q) => /lp-ms-12/i.test(q))).toBe(true);
+    expect(queries.some((q) => /site:lightprojects\.co\.uk/i.test(q))).toBe(true);
     expect(queries.some((q) => /4531/i.test(q))).toBe(true);
   });
 });

@@ -31,12 +31,10 @@ Power supply Integral [ECG] electronic driver 120V-277V. 0-10V dimmable, to be s
     const guide = parseWeEfOrderingGuideFromSpecText(specText);
     expect(guide?.productFamily).toBe("FLC230");
     expect(guide?.segments.map((segment) => segment.name)).toEqual([
-      "Catalog Number",
-      "Finish",
-      "Color Temperature",
       "Light Distribution",
-      "Driver",
-      "Dimming",
+      "Catalog Number",
+      "Lumens",
+      "Finish",
     ]);
 
     expect(guide?.segments.find((segment) => segment.name === "Finish")?.allowedValues).toEqual([
@@ -46,17 +44,18 @@ Power supply Integral [ECG] electronic driver 120V-277V. 0-10V dimmable, to be s
       "RAL9007",
       "9004",
     ]);
-    expect(guide?.segments.find((segment) => segment.name === "Color Temperature")?.allowedValues).toEqual([
-      "2200K",
-      "2700K",
-      "3000K",
-      "4000K",
+    expect(guide?.segments.find((segment) => segment.name === "Light Distribution")?.allowedValues).toEqual([
+      "GP",
     ]);
     expect(guide?.segments.find((segment) => segment.name === "Catalog Number")?.allowedValues).toContain(
       "139-2987_us"
     );
-    expect(guide?.segments.find((segment) => segment.name === "Driver")?.allowedValues).toContain("ECG");
-    expect(guide?.segments.find((segment) => segment.name === "Dimming")?.allowedValues).toContain("0-10V");
+    expect(guide?.segments.find((segment) => segment.name === "Lumens")?.allowedValues).toContain(
+      "1980.3 lm"
+    );
+    expect(guide?.segments.find((segment) => segment.name === "Color Temperature")).toBeUndefined();
+    expect(guide?.segments.find((segment) => segment.name === "Driver")).toBeUndefined();
+    expect(guide?.segments.find((segment) => segment.name === "Dimming")).toBeUndefined();
   });
 
   it("parses Light Projects EXAMPLE SPECIFICATION segment tables", () => {

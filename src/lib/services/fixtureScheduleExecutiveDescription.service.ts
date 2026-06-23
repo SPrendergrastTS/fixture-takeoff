@@ -8,8 +8,11 @@ import {
   DEFAULT_TEXT_MODEL,
   type ChatMessage,
 } from "@/lib/services/openAiChat";
-import { isOpenAiConfigured } from "@/lib/env";
-import { SCHEDULE_GAP_FIELD_KEYS } from "@/lib/services/fixtureScheduleManufacturerGaps";
+import { rethrowIfKeyVaultSecretError } from "@/lib/services/keyVault.service";
+import {
+  mergeFilledExtraFields,
+  SCHEDULE_GAP_FIELD_KEYS,
+} from "@/lib/services/fixtureScheduleManufacturerGaps";
 import {
   scheduleModelNumber,
   scheduleProductName,
@@ -22,26 +25,24 @@ type BatchResponse = {
   rows?: Array<{ tag?: string; description?: string | null }>;
 };
 
-function rowEnrichmentContext(line: FixtureScheduleLineDraft): Record<string, unknown> {
+export function rowEnrichmentContext(line: FixtureScheduleLineDraft): Record<string, unknown> {
   const en = line.manufacturerEnrichment;
   const specs: Record<string, string> = {};
   for (const key of SCHEDULE_GAP_FIELD_KEYS) {
     const v = line[key]?.trim();
     if (v) specs[key] = v;
   }
-  for (const [k, v] of Object.entries(line.extraFields ?? {})) {
-    if (v?.trim()) specs[k] = v.trim();
-  }
   const filled = en?.filledFields ?? {};
   for (const key of SCHEDULE_GAP_FIELD_KEYS) {
     const v = filled[key]?.trim();
     if (v && !specs[key]) specs[key] = v;
   }
-  for (const [k, v] of Object.entries(en?.filledExtraFields ?? {})) {
+  const extraFields = mergeFilledExtraFields(
+    mergeFilledExtraFields(line.extraFields, en?.filledExtraFields),
+    en?.oemAdditionalFields
+  );
+  for (const [k, v] of Object.entries(extraFields)) {
     if (v?.trim()) specs[k] = v.trim();
-  }
-  for (const [k, v] of Object.entries(en?.oemAdditionalFields ?? {})) {
-    if (v?.trim()) specs[`OEM:${k}`] = v.trim();
   }
 
   return {
@@ -57,7 +58,7 @@ function rowEnrichmentContext(line: FixtureScheduleLineDraft): Record<string, un
     oemProductUrl: en?.productPageUrl ?? en?.primaryDocumentUrl ?? null,
     oemSpecUrl: en?.specSheetUrl ?? null,
     specs,
-    extraFields: line.extraFields ?? {},
+    extraFields,
     oemNotes: en?.notes?.trim() || null,
     configurationItems: en?.unknownConfigurationItems ?? [],
   };
@@ -80,7 +81,7 @@ export async function generateExecutiveDescriptionsForLines(
   options?: { onStep?: (step: string) => Promise<void> }
 ): Promise<{ lines: FixtureScheduleLineDraft[]; warnings: string[] }> {
   const warnings: string[] = [];
-  if (!isOpenAiConfigured() || lines.length === 0) {
+  if (lines.length === 0) {
     return { lines, warnings };
   }
 
@@ -120,8 +121,8 @@ export async function generateExecutiveDescriptionsForLines(
         out[idx] = { ...out[idx]!, description: text.slice(0, 500) };
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Executive description generation failed";
-      warnings.push(msg.slice(0, 200));
+      rethrowIfKeyVaultSecretError(e);
+      throw e;
     }
   }
 
