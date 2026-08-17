@@ -1,0 +1,21 @@
+packages:
+  - "."
+
+allowBuilds:
+  "@napi-rs/canvas": true
+  "esbuild": true
+  "msw": true
+  "sharp": true
+  "unrs-resolver": true
+
+overrides:
+  "baseline-browser-mapping": "2.11.14"
+  "brace-expansion@<1.1.18": "1.1.18"
+  "default-browser": "5.5.0"
+  "electron-to-chromium": "1.5.407"
+  "esbuild@>=0.27.3 <0.28.1": "0.28.1"
+  "es-module-lexer": "2.3.1"
+  "get-tsconfig": "4.14.2"
+  "js-yaml@>=4.0.0 <4.3.1": "4.3.1"
+  "tmp@<0.2.7": "0.2.7"
+  "vite@>=8.0.0 <8.0.16": "8.0.16"

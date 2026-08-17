@@ -110,7 +110,7 @@ async function loadPdfPages(
     pages.push({ pageNumber, text, tableTsv });
   }
 
-  await doc.destroy();
+  await doc.cleanup();
   return { pages, linkContacts };
 }
 

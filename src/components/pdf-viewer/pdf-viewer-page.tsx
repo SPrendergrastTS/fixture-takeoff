@@ -105,7 +105,7 @@ export function PdfViewerPage({
     const previousDocument = pdfRef.current;
 
     pdfRef.current = null;
-    void previousDocument?.destroy();
+    void previousDocument?.cleanup();
 
     if (!safeSrc) return;
 
@@ -120,7 +120,7 @@ export function PdfViewerPage({
         });
         const pdf = await loadingTask.promise;
         if (disposed) {
-          void pdf.destroy();
+          void pdf.cleanup();
           return;
         }
 

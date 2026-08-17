@@ -171,7 +171,7 @@ export async function extractFirstFixtureProductImageBufferFromPdfBytes(
     }
     return null;
   } finally {
-    await doc.destroy();
+    await doc.cleanup();
   }
 }
 
@@ -213,7 +213,7 @@ type PlacedImage = {
 
 type PdfDoc = {
   getPage(pageNumber: number): Promise<import("pdfjs-dist").PDFPageProxy>;
-  destroy(): Promise<void>;
+  cleanup(): Promise<unknown>;
 };
 
 type PdfPage = Awaited<ReturnType<PdfDoc["getPage"]>>;
@@ -1171,7 +1171,7 @@ export async function extractScheduleProductImageBuffersFromPdfBytes(
     } catch {
       /* skip page */
     } finally {
-      await doc.destroy();
+      await doc.cleanup();
     }
   }
 
@@ -1241,7 +1241,7 @@ export async function attachScheduleImagesFromPdf(
     } catch {
       /* skip page — other pages may still yield images */
     } finally {
-      await doc.destroy();
+      await doc.cleanup();
     }
   }
 

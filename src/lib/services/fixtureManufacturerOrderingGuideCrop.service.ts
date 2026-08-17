@@ -347,7 +347,7 @@ export async function findBestOrderingGuidePreviewTarget(
 
     return best;
   } finally {
-    await doc.destroy();
+    await doc.cleanup();
   }
 }
 
@@ -366,6 +366,6 @@ export async function loadPdfPageViewportItems(
   try {
     return await loadPdfPageViewportItemsFromDoc(doc, pageNumber);
   } finally {
-    await doc.destroy();
+    await doc.cleanup();
   }
 }

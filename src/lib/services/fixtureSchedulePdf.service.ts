@@ -136,7 +136,7 @@ export async function inventoryPdfPages(storedPath: string): Promise<PdfPageInve
     pages.push({ pageNumber, textSample, tableTsv, scheduleScore });
   }
 
-  await doc.destroy();
+  await doc.cleanup();
 
   return { pageCount: totalPages, pages };
 }
@@ -332,7 +332,7 @@ export async function extractTextFromPdfBytes(
     page.cleanup();
   }
 
-  await doc.destroy();
+  await doc.cleanup();
   return parts.join("\n\n");
 }
 

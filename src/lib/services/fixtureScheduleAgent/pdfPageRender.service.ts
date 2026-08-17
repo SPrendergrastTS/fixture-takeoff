@@ -111,7 +111,7 @@ export class PdfPageRenderCache {
     for (const docPromise of this.docs.values()) {
       try {
         const doc = await docPromise;
-        await doc.destroy();
+        await doc.cleanup();
       } catch {
         /* ignore */
       }
@@ -280,7 +280,7 @@ export async function renderPdfPagesFromBytes(
     }
     return rendered;
   } finally {
-    await doc.destroy();
+    await doc.cleanup();
   }
 }
 
@@ -390,7 +390,7 @@ export async function renderPdfPageRegionFromBytes(
     page.cleanup();
     return (cropCanvas as Canvas).toBuffer("image/png");
   } finally {
-    await doc.destroy();
+    await doc.cleanup();
   }
 }
 
